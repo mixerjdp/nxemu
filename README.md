@@ -76,6 +76,19 @@ tests\run-loader-tests.ps1 -Runtime -Seconds 180 -Rom "path\to\game.xci"
 The runtime smoke test uses an isolated user directory and forcibly terminates
 after the observation window; it does not test shutdown or game playability.
 
+The graphics-device selector, interface and game renderer share the same device
+order. Existing configurations are migrated once to retain the card selected
+in the old interface. The chosen GPU is used even when another card drives the
+monitor; an unavailable GPU or unsupported presentation path produces an error
+instead of silently selecting a different card.
+
+`tests\run-loader-tests.ps1 -GpuSelection` tests ordering and migration. Runtime
+tests also compare the interface and game GPU names and check saved selection.
+For multi-GPU testing, set `NXEMU_SMOKE_GPU_INDEX`, optionally
+`NXEMU_SMOKE_GPU_ORDER=1` for the new ordering, and `NXEMU_SMOKE_DISPLAY` to an
+attached display name or adapter-name substring. These affect the isolated test
+configuration only.
+
 ## Libretro core
 
 Windows x64 builds include `nxemu_libretro.dll`. Build/install instructions,

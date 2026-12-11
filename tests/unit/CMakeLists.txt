@@ -11,6 +11,10 @@ function(nxemu_unit_test name)
     endif()
 endfunction()
 
+add_executable(test_gpu_selection gpu_selection.cpp)
+target_include_directories(test_gpu_selection PRIVATE "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/external/vulkan-headers/include")
+nxemu_unit_test(test_gpu_selection LINUX)
+
 add_executable(test_gpu_accuracy gpu_accuracy.cpp)
 target_include_directories(test_gpu_accuracy PRIVATE "${CMAKE_SOURCE_DIR}/src")
 nxemu_unit_test(test_gpu_accuracy LINUX)

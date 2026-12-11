@@ -15,6 +15,7 @@
 #include <nxemu-core/settings/identifiers.h>
 #include <nxemu-module-spec/system_loader.h>
 #include <yuzu_common/logging/backend.h>
+#include "../src/nxemu/ui/host/ui_presenter.h"
 
 struct Notifications final : INotification {
     void DisplayError(const char* message, const char* title) const override {
@@ -56,18 +57,69 @@ int main(int argc, char** argv) {
     if (!AppInit((repo / "bin/x64/Release").string().c_str(), argv[2])) return 3;
     auto& settings = SettingsStore::GetInstance();
     settings.SetString(NXCoreSetting::ModuleDirectory, (repo / "modules/x64").string().c_str());
+    if (const char* gpu = std::getenv("NXEMU_SMOKE_GPU_INDEX")) {
+        JsonValue video = settings.GetSettings("nxemu-video");
+        video["video"]["vulkan_device"] = std::stoi(gpu);
+        if (const char* order = std::getenv("NXEMU_SMOKE_GPU_ORDER"))
+            video["video"]["vulkan_device_order"] = std::stoi(order);
+        settings.SetSettings("nxemu-video", video);
+    }
+    int window_x = 0, window_y = 0;
+    const char* requested_display = std::getenv("NXEMU_SMOKE_DISPLAY");
+    bool display_found = requested_display == nullptr;
+    for (DWORD i = 0;; ++i) {
+        DISPLAY_DEVICEA display{}; display.cb = sizeof(display);
+        if (!EnumDisplayDevicesA(nullptr, i, &display, 0)) break;
+        if (!(display.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) continue;
+        DEVMODEA mode{}; mode.dmSize = sizeof(mode);
+        if (!EnumDisplaySettingsExA(display.DeviceName, ENUM_CURRENT_SETTINGS, &mode, 0)) continue;
+        std::cout << "Display=" << display.DeviceName << " Adapter=" << display.DeviceString
+                  << " Position=" << mode.dmPosition.x << ',' << mode.dmPosition.y << std::endl;
+        if (requested_display && (std::string(display.DeviceName).find(requested_display) != std::string::npos ||
+                                  std::string(display.DeviceString).find(requested_display) != std::string::npos)) {
+            window_x = mode.dmPosition.x + 10; window_y = mode.dmPosition.y + 10;
+            display_found = true;
+        }
+    }
+    if (!display_found) { std::cerr << "Requested test display not found\n"; return 2; }
     const auto instance = GetModuleHandle(nullptr);
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = instance; wc.lpszClassName = L"NxEmuXciSmoke";
     RegisterClassW(&wc);
     Window window;
     window.handle = CreateWindowW(wc.lpszClassName, L"NxEmu XCI smoke test", WS_OVERLAPPEDWINDOW,
-        0, 0, 1280, 720, nullptr, nullptr, instance, nullptr); // hidden test surface
+        window_x, window_y, requested_display ? 320 : 1280, requested_display ? 240 : 720,
+        nullptr, nullptr, instance, nullptr); // hidden test surface
+    MONITORINFOEXA monitor{}; monitor.cbSize = sizeof(monitor);
+    if (GetMonitorInfoA(MonitorFromWindow(window.handle, MONITOR_DEFAULTTONEAREST), &monitor))
+        std::cout << "WindowDisplay=" << monitor.szDevice << std::endl;
+    const JsonValue saved_video = settings.GetSettings("nxemu-video")["video"];
+    const int32_t selected_gpu = saved_video["vulkan_device"].isInt() ? static_cast<int32_t>(saved_video["vulkan_device"].asInt64()) : 0;
+    const bool legacy_gpu_order = saved_video["vulkan_device"].isInt() && saved_video["vulkan_device_order"].asInt64() < 1;
+    UiPresenter presenter;
+    if (!presenter.Create(window, selected_gpu, legacy_gpu_order)) {
+        std::cerr << "Frontend presenter: " << presenter.Error() << std::endl;
+        Common::Log::Stop();
+        return 9;
+    }
     int result = 4;
     {
         SystemModules modules;
         modules.Setup(window);
         std::cout << "Modules valid=" << modules.IsValid() << std::endl;
+        std::cout << "ConfiguredGpu=" << settings.GetInt("nxvideo:VulkanDevice")
+                  << " GpuOrder=" << settings.GetInt("nxvideo:VulkanDeviceOrder") << std::endl;
         if (modules.IsValid()) {
+            const int gpu = settings.GetInt("nxvideo:VulkanDevice");
+            modules.FlushSettings();
+            const JsonValue persisted = settings.GetSettings("nxemu-video")["video"];
+            const int saved_gpu = persisted["vulkan_device"].isInt()
+                ? static_cast<int>(persisted["vulkan_device"].asInt64()) : settings.GetDefaultInt("nxvideo:VulkanDevice");
+            if (saved_gpu != gpu || persisted["vulkan_device_order"].asInt64() != 1) {
+                std::cerr << "FAIL: GPU selection/order did not survive saving module settings\n";
+                Common::Log::Stop();
+                TerminateProcess(GetCurrentProcess(), 10);
+            }
+            std::cout << "PASS: saved GPU selection and ordering marker" << std::endl;
             settings.SetBool("nxloader:CheckForUpdatedFirmware", false);
             if (const char* filter = std::getenv("NXEMU_LOG_FILTER"))
                 settings.SetString(NXCoreSetting::LogFilter, filter);

@@ -13,58 +13,11 @@
 #include "yuzu_video_core/vulkan_common/vk_enum_string_helper.h"
 #include "yuzu_video_core/vulkan_common/vma.h"
 #include "yuzu_video_core/vulkan_common/vulkan_wrapper.h"
+#include "yuzu_video_core/vulkan_common/physical_device_selection.h"
 
 namespace Vulkan::vk {
 
 namespace {
-
-template <typename Func>
-void SortPhysicalDevices(std::vector<VkPhysicalDevice>& devices, const InstanceDispatch& dld,
-                         Func&& func) {
-    // Calling GetProperties calls Vulkan more than needed. But they are supposed to be cheap
-    // functions.
-    std::stable_sort(devices.begin(), devices.end(),
-                     [&dld, &func](VkPhysicalDevice lhs, VkPhysicalDevice rhs) {
-                         return func(vk::PhysicalDevice(lhs, dld).GetProperties(),
-                                     vk::PhysicalDevice(rhs, dld).GetProperties());
-                     });
-}
-
-void SortPhysicalDevicesPerVendor(std::vector<VkPhysicalDevice>& devices,
-                                  const InstanceDispatch& dld,
-                                  std::initializer_list<u32> vendor_ids) {
-    for (const u32* it = vendor_ids.end(); it != vendor_ids.begin();) {
-        --it;
-        SortPhysicalDevices(devices, dld, [id = *it](const auto& lhs, const auto& rhs) {
-            return lhs.vendorID == id && rhs.vendorID != id;
-        });
-    }
-}
-
-bool IsMicrosoftDozen(const char* device_name) {
-    return std::strstr(device_name, "Microsoft") != nullptr;
-}
-
-void SortPhysicalDevices(std::vector<VkPhysicalDevice>& devices, const InstanceDispatch& dld) {
-    // Sort by name, this will set a base and make GPUs with higher numbers appear first
-    // (e.g. GTX 1650 will intentionally be listed before a GTX 1080).
-    SortPhysicalDevices(devices, dld, [](const auto& lhs, const auto& rhs) {
-        return std::string_view{lhs.deviceName} > std::string_view{rhs.deviceName};
-    });
-    // Prefer discrete over non-discrete
-    SortPhysicalDevices(devices, dld, [](const auto& lhs, const auto& rhs) {
-        return lhs.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
-               rhs.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-    });
-    // Prefer Nvidia over AMD, AMD over Intel, Intel over the rest.
-    SortPhysicalDevicesPerVendor(devices, dld, {0x10DE, 0x1002, 0x8086});
-    // Demote Microsoft's Dozen devices to the bottom.
-    SortPhysicalDevices(
-        devices, dld,
-        [](const VkPhysicalDeviceProperties& lhs, const VkPhysicalDeviceProperties& rhs) {
-            return IsMicrosoftDozen(rhs.deviceName) && !IsMicrosoftDozen(lhs.deviceName);
-        });
-}
 
 template <typename T>
 bool Proc(T& result, const InstanceDispatch& dld, const char* proc_name,
@@ -470,7 +423,9 @@ std::vector<VkPhysicalDevice> Instance::EnumeratePhysicalDevices() const {
     Check(dld->vkEnumeratePhysicalDevices(handle, &num, nullptr));
     std::vector<VkPhysicalDevice> physical_devices(num);
     Check(dld->vkEnumeratePhysicalDevices(handle, &num, physical_devices.data()));
-    SortPhysicalDevices(physical_devices, *dld);
+    Vulkan::SortPhysicalDevicesForSelection(physical_devices, [this](VkPhysicalDevice device) {
+        return vk::PhysicalDevice(device, *dld).GetProperties();
+    });
     return physical_devices;
 }
 

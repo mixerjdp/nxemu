@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include "nxemu-module-spec/video.h"
 
 enum class DefaultProfileGpuKind : uint8_t {
@@ -54,5 +55,6 @@ inline constexpr ScalingFilter DefaultPresentationProfile(
 namespace VideoCore {
 
 [[nodiscard]] ScalingFilter DetectDefaultPresentationProfile(int32_t vulkan_device_index);
+[[nodiscard]] std::optional<int32_t> RemapLegacyVulkanDeviceIndex(int32_t native_index);
 
 } // namespace VideoCore

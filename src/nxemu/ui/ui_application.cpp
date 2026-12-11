@@ -210,8 +210,13 @@ int Run(UiNotification & notification, const CliOptions & options)
 
     UiWindow window;
     const std::string title = std::string("NXEmu ") + VER_FILE_VERSION_STR;
+    // Video settings are registered by the modules after the window is created.
+    // Read the saved choice here instead of asking for an unregistered setting.
+    const JsonValue video = SettingsStore::GetInstance().GetSettings("nxemu-video")["video"];
+    const int32_t device = video["vulkan_device"].isInt() ? static_cast<int32_t>(video["vulkan_device"].asInt64()) : 0;
+    const bool legacyDeviceOrder = video["vulkan_device"].isInt() && video["vulkan_device_order"].asInt64() < 1;
     if (!window.Create(title.c_str(), kInitialWidth, kInitialHeight, assetDir,
-                       SettingsStore::GetInstance().GetInt(NXVideoSetting::VulkanDevice), options.headless))
+                       device, options.headless, legacyDeviceOrder))
     {
         std::cerr << "NXEmu: " << window.Error() << '\n';
         if (!options.exitOnError)

@@ -244,6 +244,7 @@
     <ClInclude Include="vulkan_common\vulkan_memory_allocator.h" />
     <ClInclude Include="vulkan_common\vulkan_surface.h" />
     <ClInclude Include="vulkan_common\vulkan_wrapper.h" />
+    <ClInclude Include="vulkan_common\physical_device_selection.h" />
     <ClInclude Include="watermark.h" />
   </ItemGroup>
   <ItemGroup>

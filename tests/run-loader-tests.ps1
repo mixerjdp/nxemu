@@ -1,4 +1,4 @@
-param([string]$Rom, [switch]$Runtime, [switch]$Sparse, [ValidateRange(10,600)][int]$Seconds = 20)
+param([string]$Rom, [switch]$Runtime, [switch]$Sparse, [switch]$GpuSelection, [ValidateRange(10,600)][int]$Seconds = 20)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -13,11 +13,18 @@ if (!(Get-Command cl.exe -ErrorAction SilentlyContinue)) {
     }
 }
 $out = Join-Path $repo 'bin\x64\Release'
+if ($GpuSelection) {
+    & cl.exe /nologo /utf-8 /std:c++20 /EHsc /MT /O2 /DWIN32 "/I$repo\src" "/I$repo\external\vulkan-headers\include" "$PSScriptRoot\unit\gpu_selection.cpp" "/Fo$out\gpu_selection_tests.obj" "/Fe$out\gpu_selection_tests.exe"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & "$out\gpu_selection_tests.exe"
+    exit $LASTEXITCODE
+}
 if ($Runtime) {
     if (!$Rom) { throw '-Runtime requires -Rom.' }
     $libs = @('nxemu-core','common','yuzu_common','fmt') | ForEach-Object { Join-Path $out "lib\$_.lib" }
-    $includes = @('src','src\3rd_party','external\fmt\include','external\boost') | ForEach-Object { '/I' + (Join-Path $repo $_) }
-    & cl.exe /nologo /utf-8 /std:c++20 /EHsc /MT /O2 /DNOMINMAX /DWIN32 /D_WIN32 /DBOOST_ALL_NO_LIB @includes (Join-Path $PSScriptRoot 'runtime_smoke.cpp') "/Fo$out\runtime_smoke.obj" "/Fe$out\runtime_smoke.exe" /link /OPT:REF /INCREMENTAL:NO @libs shell32.lib ole32.lib user32.lib advapi32.lib ws2_32.lib shlwapi.lib
+    $includes = @('src','src\3rd_party','external\fmt\include','external\boost','external\vulkan-headers\include') | ForEach-Object { '/I' + (Join-Path $repo $_) }
+    $presenter = Join-Path $repo 'build\x64\Release\nxemu\ui_presenter.obj'
+    & cl.exe /nologo /utf-8 /std:c++20 /EHsc /MT /O2 /DNOMINMAX /DWIN32 /D_WIN32 /DBOOST_ALL_NO_LIB @includes (Join-Path $PSScriptRoot 'runtime_smoke.cpp') "/Fo$out\runtime_smoke.obj" "/Fe$out\runtime_smoke.exe" /link /OPT:REF /INCREMENTAL:NO $presenter @libs shell32.lib ole32.lib user32.lib advapi32.lib ws2_32.lib shlwapi.lib
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     if (!$env:NXEMU_KEYS_DIR) { $env:NXEMU_KEYS_DIR = Join-Path $out 'user\keys' }
     $scratch = Join-Path $repo ('build\runtime-smoke-' + [guid]::NewGuid().ToString('N'))
@@ -35,6 +42,17 @@ if ($Runtime) {
         if ($critical) {
             Write-Host "FAIL: critical runtime log entry: $($critical.Line)"
             if ($runtimeExit -eq 0) { $runtimeExit = 8 }
+        }
+        $uiMatch = Select-String -LiteralPath $log -Pattern 'UI Vulkan GPU \d+: (.+)$' | Select-Object -First 1
+        $gameMatch = Select-String -LiteralPath $log -Pattern 'Report:\d+: Device: (.+)$' | Select-Object -First 1
+        if ($uiMatch -and $gameMatch) {
+            $uiGpu = $uiMatch.Matches[0].Groups[1].Value.Trim()
+            $gameGpu = $gameMatch.Matches[0].Groups[1].Value.Trim()
+            Write-Host "FrontendGpu=$uiGpu GameGpu=$gameGpu"
+            if ($uiGpu -ne $gameGpu -and $runtimeExit -eq 0) { $runtimeExit = 9 }
+        } elseif ($runtimeExit -eq 0) {
+            Write-Host 'FAIL: GPU selection could not be verified in both renderers.'
+            $runtimeExit = 9
         }
     }
     exit $runtimeExit

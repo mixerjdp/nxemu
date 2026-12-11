@@ -60,6 +60,7 @@ struct VideoSettings
 {
     RendererBackend renderer_backend;
     int32_t vulkan_device;
+    int32_t vulkan_device_order;
 
     bool use_disk_shader_cache;
     bool global_use_disk_shader_cache;

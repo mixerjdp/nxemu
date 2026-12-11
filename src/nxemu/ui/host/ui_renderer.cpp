@@ -10,6 +10,7 @@
 #include <memory>
 #include <string_view>
 #include <yuzu_common/stb.h>
+#include <yuzu_video_core/vulkan_common/physical_device_selection.h>
 
 namespace
 {
@@ -254,6 +255,11 @@ std::vector<UiRenderer::GraphicsDevice> UiRenderer::GraphicsDevices() const
         return result;
     }
     devices.resize(count);
+    Vulkan::SortPhysicalDevicesForSelection(devices, [this](VkPhysicalDevice device) {
+        VkPhysicalDeviceProperties properties{};
+        m_api.GetPhysicalDeviceProperties(device, &properties);
+        return properties;
+    });
     for (const VkPhysicalDevice device : devices)
     {
         VkPhysicalDeviceProperties properties{};

@@ -6,6 +6,8 @@
 #include <filesystem>
 #include <yuzu_common/dynamic_library.h>
 #include <yuzu_common/fs/path_util.h>
+#include <yuzu_common/logging/log.h>
+#include <yuzu_video_core/vulkan_common/physical_device_selection.h>
 
 #ifdef _WIN32
 extern "C" __declspec(dllimport) void * __stdcall GetModuleHandleW(const wchar_t * moduleName);
@@ -184,11 +186,11 @@ UiPresenter::~UiPresenter()
     }
 }
 
-bool UiPresenter::Create(IRenderWindow & window, int32_t deviceIndex)
+bool UiPresenter::Create(IRenderWindow & window, int32_t deviceIndex, bool legacyDeviceOrder)
 {
     m_window = &window;
     m_ownsDevice = true;
-    return CreateInstance() && CreateSurface() && ChooseDevice(deviceIndex) && CreateDevice() && CreateFrameObjects();
+    return CreateInstance() && CreateSurface() && ChooseDevice(deviceIndex, legacyDeviceOrder) && CreateDevice() && CreateFrameObjects();
 }
 
 bool UiPresenter::Create(IRenderWindow & window, UiPresenter & shared)
@@ -449,7 +451,7 @@ bool UiPresenter::CreateSurface()
     return true;
 }
 
-bool UiPresenter::ChooseDevice(int32_t deviceIndex)
+bool UiPresenter::ChooseDevice(int32_t deviceIndex, bool legacyDeviceOrder)
 {
     const Api & api = *m_api;
     uint32_t count = 0;
@@ -464,12 +466,20 @@ bool UiPresenter::ChooseDevice(int32_t deviceIndex)
         return Fail("No Vulkan device found");
     }
     devices.resize(count);
-    if (deviceIndex > 0 && static_cast<uint32_t>(deviceIndex) < count)
+    const auto selected = Vulkan::ResolvePhysicalDeviceIndex(devices, deviceIndex, legacyDeviceOrder,
+        [&api](VkPhysicalDevice device) {
+            VkPhysicalDeviceProperties properties{};
+            api.GetPhysicalDeviceProperties(device, &properties);
+            return properties;
+        });
+    if (!selected)
     {
-        std::rotate(devices.begin(), devices.begin() + deviceIndex, devices.begin() + deviceIndex + 1);
+        return Fail("The configured Vulkan graphics device is not available");
     }
 
-    for (VkPhysicalDevice device : devices)
+    // Use exactly the selected GPU. Presentation support is a capability check,
+    // not permission to silently switch to the GPU driving this monitor.
+    const VkPhysicalDevice device = devices[*selected];
     {
         uint32_t extensionCount = 0;
         api.EnumerateDeviceExtensionProperties(device, nullptr, &extensionCount, nullptr);
@@ -478,7 +488,7 @@ bool UiPresenter::ChooseDevice(int32_t deviceIndex)
         extensions.resize(extensionCount);
         if (!HasExtension(extensions, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
         {
-            continue;
+            return Fail("The selected graphics device does not support Vulkan swapchains");
         }
         uint32_t familyCount = 0;
         api.GetPhysicalDeviceQueueFamilyProperties(device, &familyCount, nullptr);
@@ -492,11 +502,14 @@ bool UiPresenter::ChooseDevice(int32_t deviceIndex)
             {
                 m_context.physicalDevice = device;
                 m_queueFamily = family;
+                VkPhysicalDeviceProperties properties{};
+                api.GetPhysicalDeviceProperties(device, &properties);
+                LOG_INFO(Frontend, "UI Vulkan GPU {}: {}", *selected, properties.deviceName);
                 return true;
             }
         }
     }
-    return Fail("No Vulkan device can show the window");
+    return Fail("The selected Vulkan graphics device cannot present to this window");
 }
 
 bool UiPresenter::CreateDevice()

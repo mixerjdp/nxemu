@@ -22,6 +22,7 @@
 #include "yuzu_video_core/vulkan_common/vulkan_instance.h"
 #include "yuzu_video_core/vulkan_common/vulkan_library.h"
 #include "yuzu_video_core/vulkan_common/vulkan_wrapper.h"
+#include "yuzu_video_core/vulkan_common/physical_device_selection.h"
 
 namespace VideoCore {
 namespace {
@@ -264,6 +265,26 @@ ScalingFilter DetectDefaultPresentationProfile(int32_t vulkan_device_index) {
         return ScalingFilter::AutoPerformance;
     }
 #endif
+}
+
+std::optional<int32_t> RemapLegacyVulkanDeviceIndex(int32_t native_index) {
+    try {
+        const auto library = Vulkan::OpenLibrary();
+        if (!library || !library->IsOpen()) return std::nullopt;
+        Vulkan::vk::InstanceDispatch dld{};
+        const auto instance = Vulkan::CreateInstance(*library, dld, VK_API_VERSION_1_1,
+            Core::Frontend::WindowSystemType::Headless, false);
+        uint32_t count = 0;
+        Vulkan::vk::Check(dld.vkEnumeratePhysicalDevices(*instance, &count, nullptr));
+        std::vector<VkPhysicalDevice> devices(count);
+        Vulkan::vk::Check(dld.vkEnumeratePhysicalDevices(*instance, &count, devices.data()));
+        devices.resize(count);
+        return Vulkan::ResolvePhysicalDeviceIndex(devices, native_index, true,
+            [&dld](VkPhysicalDevice device) { return Vulkan::vk::PhysicalDevice(device, dld).GetProperties(); });
+    } catch (const std::exception& error) {
+        LOG_WARNING(Render_Vulkan, "Could not migrate the configured Vulkan GPU: {}", error.what());
+        return std::nullopt;
+    }
 }
 
 } // namespace VideoCore

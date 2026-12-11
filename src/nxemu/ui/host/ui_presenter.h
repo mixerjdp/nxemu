@@ -17,7 +17,7 @@ public:
     UiPresenter();
     ~UiPresenter();
 
-    bool Create(IRenderWindow & window, int32_t deviceIndex);
+    bool Create(IRenderWindow & window, int32_t deviceIndex, bool legacyDeviceOrder = false);
     bool Create(IRenderWindow & window, UiPresenter & shared);
     const VulkanContext & Context() const { return m_context; }
     const std::string & Error() const { return m_error; }
@@ -37,7 +37,7 @@ private:
     bool Fail(const std::string & message);
     bool CreateInstance();
     bool CreateSurface();
-    bool ChooseDevice(int32_t deviceIndex);
+    bool ChooseDevice(int32_t deviceIndex, bool legacyDeviceOrder);
     bool CreateDevice();
     bool CreateFrameObjects();
     bool CreateSwapchain(uint32_t width, uint32_t height);

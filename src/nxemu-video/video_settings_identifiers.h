@@ -4,6 +4,7 @@ namespace NXVideoSetting
 {
     constexpr const char * GraphicsAPI = "nxvideo:GraphicsAPI";
     constexpr const char * VulkanDevice = "nxvideo:VulkanDevice";
+    constexpr const char * VulkanDeviceOrder = "nxvideo:VulkanDeviceOrder";
     constexpr const char * SystemUseDiskPipelineCache = "nxvideo:SystemUseDiskPipelineCache";
     constexpr const char * RecordShaderRecipes = "nxvideo:RecordShaderRecipes";
     constexpr const char * SystemUseAsynchronousGPUEmulation = "nxvideo:SystemUseAsynchronousGPUEmulation";

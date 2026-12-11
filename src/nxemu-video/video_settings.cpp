@@ -13,6 +13,7 @@
 #include <nxemu-core/video/fsr_sharpness.h>
 #include <yuzu_common/yuzu_assert.h>
 #include <yuzu_video_core/default_presentation_profile.h>
+#include <yuzu_common/logging/log.h>
 
 extern IModuleSettings * g_settings;
 
@@ -302,6 +303,7 @@ public:
 static VideoSetting settings[] = {
     {NXVideoSetting::GraphicsAPI, "video", "renderer_backend", &videoSettings.renderer_backend, DefaultRendererBackend},
     {NXVideoSetting::VulkanDevice, "video", "vulkan_device", &videoSettings.vulkan_device, 0},
+    {NXVideoSetting::VulkanDeviceOrder, "video", "vulkan_device_order", &videoSettings.vulkan_device_order, 0},
     {NXVideoSetting::SystemUseDiskPipelineCache, "video", "use_disk_shader_cache", &videoSettings.global_use_disk_shader_cache, true},
     {NXVideoSetting::RecordShaderRecipes, "video", "record_shader_recipes", &videoSettings.record_shader_recipes, true},
     {NXVideoSetting::SystemUseAsynchronousGPUEmulation, "video", "use_asynchronous_gpu_emulation", &videoSettings.global_use_asynchronous_gpu_emulation, true, true},
@@ -860,6 +862,29 @@ void GameSettingsChanged(const char * /*setting*/, void * /*userData*/)
 
 void SetupVideoSetting(void)
 {
+    // Migrate legacy frontend indices once. Subsequent loads and saves use the
+    // shared preferred order, including when a different monitor is active.
+    JsonValue saved_device = ModuleSettingTable::ParseSettings(g_settings->GetSectionSettings("nxemu-video"));
+    if (saved_device["video"]["vulkan_device_order"].asInt64() < 1)
+    {
+        bool migrated = !saved_device["video"]["vulkan_device"].isInt();
+        if (!migrated)
+        {
+            const auto selected = VideoCore::RemapLegacyVulkanDeviceIndex(
+                static_cast<int32_t>(saved_device["video"]["vulkan_device"].asInt64()));
+            if (selected)
+            {
+                saved_device["video"]["vulkan_device"] = *selected;
+                migrated = true;
+                LOG_INFO(Render_Vulkan, "Migrated configured GPU to shared index {}", *selected);
+            }
+        }
+        if (migrated)
+        {
+            saved_device["video"]["vulkan_device_order"] = 1;
+            g_settings->SetSectionSettings("nxemu-video", ModuleSettingTable::SettingsJson(saved_device).c_str());
+        }
+    }
     // The default profile depends on the hardware. Detect it only on the first run and save it,
     // so later runs keep the saved value (or the user's own choice) without probing again.
     if (const VideoSetting * scalingSetting = ModuleSettingTable::FindSetting(settings, NXVideoSetting::SystemScalingFilter))
