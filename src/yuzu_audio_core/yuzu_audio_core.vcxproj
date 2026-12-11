@@ -267,6 +267,8 @@
     <ClInclude Include="sink\null_sink.h" />
     <ClInclude Include="sink\sink.h" />
     <ClCompile Include="sink\sink_details.cpp" />
+    <ClCompile Include="sink\frontend_sink.cpp" />
+    <ClInclude Include="sink\frontend_sink.h" />
     <ClCompile Include="sink\speaker_layout.cpp" />
     <ClInclude Include="sink\sink_details.h" />
     <ClInclude Include="sink\speaker_layout.h" />

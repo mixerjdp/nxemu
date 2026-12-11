@@ -1,0 +1,104 @@
+# NxEmu libretro (Windows x64)
+
+This is an in-process core: RetroArch loads the real NxEmu loader, CPU, OS,
+video and input modules. It does not launch `nxemu.exe`. It accepts the same
+XCI/NSP, decrypted containers and homebrew formats as the standalone emulator.
+
+## Build and install
+
+Use the existing Visual Studio 2022 C++ build prerequisites, Python 3 and Vulkan SDK:
+
+```powershell
+src\nxemu-libretro\build.ps1 -InstallTo "I:\juegos\RetroArch-Win64"
+# After building Release|x64 through nxemu.sln:
+src\nxemu-libretro\build.ps1 -SkipEmulatorBuild
+```
+
+The solution includes `nxemu_libretro`. CMake exposes the optional target with
+`-DNXEMU_BUILD_LIBRETRO=ON` on Windows. The PowerShell Release package is produced
+in `build/libretro/Release`.
+
+Keep these files together when distributing a build:
+
+```
+cores/nxemu_libretro.dll
+cores/nxemu-modules/{cpu,input,loader,operating_system,video}/*.dll
+cores/nxemu-modules/deps/{SDL3.dll,libcrypto-4-x64.dll}
+cores/nxemu-modules/game_defaults.json
+info/nxemu_libretro.info
+```
+
+The build packages no keys, firmware or games. Put your console keys in
+`<RetroArch system directory>/nxemu/keys/prod.keys` and, if needed, `title.keys`.
+The existing `NXEMU_KEYS_DIR` environment variable takes precedence.
+
+Load **Nintendo - Switch (NxEmu)** and then load the game's full file path.
+
+## Options and data
+
+The menu exposes 129 persisted settings from the emulator plus frontend output
+resolution, connected controller count and analog deadzone. Categories include
+CPU, graphics, GPU accuracy/custom behaviors, audio, console language/region,
+docked mode, memory, applets and eight controller ports including vibration.
+`generate_options.py` derives the catalog from NxEmu's setting identifiers,
+tables and enum serializers. Regenerate it when those tables change.
+
+The default **Configuration file / emulator default** retains native configuration
+and automatic per-title defaults. An explicit core option overrides native global
+and title settings for that session; RetroArch can save its own per-game options.
+CPU, GPU, system and controller changes require reloading content. Volume and
+mute also update while content is running. Free-form paths, arbitrary RNG/RTC
+values and add-on/cheat lists remain editable in `system/nxemu/NxEmu.config`.
+Window, monitor, audio-device and host button mappings belong to RetroArch.
+
+The selected Vulkan device uses NxEmu's shared ordering (NVIDIA, AMD, Intel,
+other devices), independent of the GPU driving the monitor. Device 0 selects
+the first device in that order; there is no silent fallback for an invalid index.
+
+Data paths use the directories reported by the frontend:
+
+| Data | Location |
+|---|---|
+| Native configuration | `<system>/nxemu/NxEmu.config` |
+| Keys | `<system>/nxemu/keys/` |
+| NAND, in-game saves, SD, shaders and logs | `<save>/nxemu/` |
+
+RetroArch may append the core/content name to its save directory depending on
+its sorting options. In-game saves use the emulated NAND; they are not an SRAM
+block exposed through `retro_get_memory_data`.
+
+## Frontend behavior and limits
+
+Vulkan performs GPU emulation and post-processing. The final frame is downloaded
+and supplied as XRGB8888, so RetroArch can display it with its own video driver.
+This implementation does not negotiate a shared libretro Vulkan device or
+zero-copy hardware frames; readback/copy has a performance cost. Windows and
+a Vulkan-capable GPU are required even when RetroArch uses another video driver.
+
+Stereo 48 kHz PCM is mixed in the emulator and delivered from `retro_run`.
+RetroPad buttons/sticks support eight ports, with frontend deadzone, controller
+type selection, frontend rumble, single-pointer touch and common keyboard keys.
+Gyro, camera, microphone capture and frontend Amiibo selection are not bridged.
+
+The core pauses guest execution when the frontend stops calling `retro_run`
+and resumes when calls return. Unload drains guest threads and disables module
+callbacks before unloading DLLs. Reset performs a clean unload and reload.
+Save states, rewind, run-ahead and libretro cheat APIs are unavailable because
+NxEmu has no corresponding state API; ordinary in-game saves are supported.
+
+## Verification
+
+```powershell
+tests\run-libretro-tests.ps1 -Rom "path\game.xci" -Seconds 20 -Reload
+tests\run-libretro-tests.ps1 -Rom "path\game.xci" -Seconds 25 -Reset
+```
+
+The ABI harness checks nonblack video, nonzero PCM, frontend-thread callbacks,
+pause/resume and clean unloading/reloading. It sends test controller input and
+writes a PPM frame into the isolated test save directory. It exits with failure
+when these checks fail. A timeout stops only the dedicated test process.
+
+RetroArch 1.21.0 was also tested with its Vulkan/XAudio2 drivers: Cuphead for
+1,800 frontend frames and Pokémon Escarlata for 2,400 frontend frames, with
+screenshots and normal core/process teardown. These confirm startup and
+presentation, not complete-game compatibility.

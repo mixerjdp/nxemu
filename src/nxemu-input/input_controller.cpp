@@ -8,6 +8,7 @@
 #include "input_controller.h"
 #include "input_converter.h"
 #include "input_settings.h"
+#include "frontend_bridge.h"
 #include "yuzu_common/polyfill_ranges.h"
 
 namespace InputModule
@@ -1036,6 +1037,15 @@ void InputController::GetNfcStatus(InputNfcStatus & status) const
 
 bool InputController::SetVibration(InputDeviceIndex device, const InputVibration & vibration_value)
 {
+    if (FrontendBridge::enabled.load(std::memory_order_acquire))
+    {
+        const auto& player=inputSettings.players[player_index];
+        if (!inputSettings.vibration_enabled || !player.vibration_enabled) return false;
+        const float strength=static_cast<float>(player.vibration_strength)/100.f;
+        FrontendBridge::Rumble(static_cast<uint32_t>(player_index),static_cast<uint32_t>(device),
+            vibration_value.low_amplitude*strength,vibration_value.high_amplitude*strength);
+        return true;
+    }
     const std::size_t index = static_cast<std::size_t>(device);
     if (!is_initialized || index > static_cast<std::size_t>(InputDeviceIndex::Dual) || !output_devices[index])
     {
@@ -1107,6 +1117,8 @@ bool InputController::SetVibration(InputDeviceIndex device, const InputVibration
 
 bool InputController::IsVibrationEnabled(InputDeviceIndex device) const
 {
+    if (FrontendBridge::enabled.load(std::memory_order_acquire))
+        return inputSettings.vibration_enabled && inputSettings.players[player_index].vibration_enabled;
     const std::size_t index = static_cast<std::size_t>(device);
     if (!is_initialized || !inputSettings.players[player_index].vibration_enabled)
     {

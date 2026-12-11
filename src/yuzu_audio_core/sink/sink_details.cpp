@@ -17,6 +17,7 @@
 #include "yuzu_audio_core/sink/sdl_sink.h"
 #endif
 #include "yuzu_audio_core/sink/null_sink.h"
+#include "yuzu_audio_core/sink/frontend_sink.h"
 #include "nxemu-os/os_enum_strings.h"
 #include "yuzu_common/logging/log.h"
 #include "yuzu_audio_core/audio_types.h"
@@ -129,6 +130,7 @@ std::vector<std::string> GetDeviceListForSink(AudioEngine sink_id, bool capture)
 }
 
 std::unique_ptr<Sink> CreateSinkFromID(AudioEngine sink_id, std::string_view device_id) {
+    if (FrontendAudioEnabled()) return std::make_unique<FrontendSink>();
     return GetOutputSinkDetails(sink_id).factory(device_id);
 }
 

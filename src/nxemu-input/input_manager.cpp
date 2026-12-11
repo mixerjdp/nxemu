@@ -1,4 +1,5 @@
 #include "input_manager.h"
+#include "frontend_bridge.h"
 #include "input_common/drivers/android.h"
 #include "input_common/drivers/keyboard.h"
 #include "input_common/drivers/virtual_gamepad.h"
@@ -127,6 +128,10 @@ IInputController & InputManager::Controller(uint32_t player)
 void InputManager::GetConsoleState(InputConsoleState & state) const
 {
     m_console.GetState(state);
+    if (InputModule::FrontendBridge::enabled.load(std::memory_order_acquire)) {
+        std::scoped_lock lock{InputModule::FrontendBridge::mutex};
+        state.touch[0]=InputModule::FrontendBridge::pointer;
+    }
 }
 
 void InputManager::GetKeyboardState(InputKeyboardState & state) const

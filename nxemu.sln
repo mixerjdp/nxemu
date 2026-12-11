@@ -3,6 +3,15 @@ Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.7.34018.315
 MinimumVisualStudioVersion = 10.0.40219.1
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "nxemu_libretro", "src\nxemu-libretro\nxemu_libretro.vcxproj", "{598014D6-3213-41B6-9BE2-2CC590F5199F}"
+	ProjectSection(ProjectDependencies) = postProject
+		{148184C3-456B-409C-8112-2FC35DE07D92} = {148184C3-456B-409C-8112-2FC35DE07D92}
+		{686302AD-7653-43FF-A120-44E8D45B7371} = {686302AD-7653-43FF-A120-44E8D45B7371}
+		{7E4C9F2A-1B83-4D6E-9A05-C8F3D2E1B4A7} = {7E4C9F2A-1B83-4D6E-9A05-C8F3D2E1B4A7}
+		{CFE792F6-D4A5-4805-B0E6-2FA4CDD4DAE7} = {CFE792F6-D4A5-4805-B0E6-2FA4CDD4DAE7}
+		{38204E1F-B32A-44EE-92AF-79ECDAE9B1AC} = {38204E1F-B32A-44EE-92AF-79ECDAE9B1AC}
+	EndProjectSection
+EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "nxemu", "src\nxemu\nxemu.vcxproj", "{C8659F5A-3AFA-4BF0-9409-3B9819E17714}"
 	ProjectSection(ProjectDependencies) = postProject
 		{148184C3-456B-409C-8112-2FC35DE07D92} = {148184C3-456B-409C-8112-2FC35DE07D92}
@@ -120,6 +129,10 @@ Global
 		Release|x86 = Release|x86
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{598014D6-3213-41B6-9BE2-2CC590F5199F}.Debug|x64.ActiveCfg = Debug|x64
+		{598014D6-3213-41B6-9BE2-2CC590F5199F}.Debug|x64.Build.0 = Debug|x64
+		{598014D6-3213-41B6-9BE2-2CC590F5199F}.Release|x64.ActiveCfg = Release|x64
+		{598014D6-3213-41B6-9BE2-2CC590F5199F}.Release|x64.Build.0 = Release|x64
 		{C8659F5A-3AFA-4BF0-9409-3B9819E17714}.Debug|x64.ActiveCfg = Debug|x64
 		{C8659F5A-3AFA-4BF0-9409-3B9819E17714}.Debug|x64.Build.0 = Debug|x64
 		{C8659F5A-3AFA-4BF0-9409-3B9819E17714}.Debug|x86.ActiveCfg = Debug|x64

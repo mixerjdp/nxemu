@@ -76,6 +76,12 @@ tests\run-loader-tests.ps1 -Runtime -Seconds 180 -Rom "path\to\game.xci"
 The runtime smoke test uses an isolated user directory and forcibly terminates
 after the observation window; it does not test shutdown or game playability.
 
+## Libretro core
+
+Windows x64 builds include `nxemu_libretro.dll`. Build/install instructions,
+core options, data paths and current limitations are documented in
+[src/nxemu-libretro/README.md](src/nxemu-libretro/README.md).
+
 ## Contributing
 
 Contributions are welcome via pull requests.

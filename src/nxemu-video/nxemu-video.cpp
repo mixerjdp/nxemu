@@ -1,4 +1,5 @@
 #include "video_manager.h"
+#include <yuzu_video_core/frontend_bridge.h>
 #include "video_settings.h"
 #include <cstring>
 #include <memory>
@@ -119,6 +120,11 @@ Output: None
 EXPORT void CALL FlushSettings()
 {
     SaveVideoSettings();
+}
+
+EXPORT void CALL NxEmuSetFrontendVideo(NxEmuFrontendFrame callback, void* user)
+{
+    VideoCore::FrontendBridge::Set(callback, user);
 }
 
 IVideo * CALL CreateVideo(IRenderWindow & renderWindow, ISystemModules & modules)

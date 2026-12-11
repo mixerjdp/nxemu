@@ -19,6 +19,7 @@
 #include "video_settings.h"
 #include "yuzu_common/stb.h"
 #include "yuzu_video_core/capture.h"
+#include "yuzu_video_core/frontend_bridge.h"
 #include "yuzu_video_core/gpu.h"
 #include "yuzu_video_core/host_shaders/watermark_frag_spv.h"
 #include "yuzu_video_core/host_shaders/watermark_vert_spv.h"
@@ -194,11 +195,29 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
                                render_window.GetFramebufferLayout(),
                                std::max<std::size_t>(swapchain.GetImageCount(), 1),
                                swapchain.GetImageViewFormat());
-    if (wm.show)
+    const bool frontend_frame = VideoCore::FrontendBridge::enabled.load(std::memory_order_acquire);
+    if (wm.show && !frontend_frame)
     {
         RenderWatermark(*frame);
     }
     frame->frame_interval_ns = framebuffers.front().frame_interval_ns;
+    if (frontend_frame)
+    {
+        // Read the actual post-processed frame, not the applet thumbnail. This
+        // keeps scaling, AA, crop and all presentation options intact for hosts
+        // that accept CPU frames, independently of their own graphics driver.
+        const vk::Buffer buffer = CreateWrappedBuffer(memory_allocator,
+            static_cast<VkDeviceSize>(frame->width) * frame->height * 4, MemoryUsage::Download);
+        scheduler.RequestOutsideRenderPassOperationContext();
+        scheduler.Record([&](vk::CommandBuffer command) {
+            DownloadColorImage(command, *frame->image, *buffer, {frame->width, frame->height, 1});
+        });
+        scheduler.Finish();
+        buffer.Invalidate();
+        const VkFormat format = swapchain.GetImageViewFormat();
+        const bool bgra = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB;
+        VideoCore::FrontendBridge::Submit(buffer.Mapped().data(), frame->width, frame->height, bgra);
+    }
     scheduler.Flush(*frame->render_ready, nullptr,
                     std::chrono::nanoseconds{frame->frame_interval_ns});
     present_manager.Present(frame);

@@ -1,5 +1,7 @@
 #include "os_manager.h"
 #include "os_settings.h"
+#include <nxemu-module-spec/frontend_bridge.h>
+#include <yuzu_audio_core/sink/frontend_sink.h>
 #include <cstring>
 #include <memory>
 #include <stdio.h>
@@ -12,6 +14,10 @@
 #endif
 
 std::unique_ptr<OSManager> g_osManager;
+EXPORT void CALL NxEmuSetFrontendAudio(bool enabled) { AudioCore::Sink::EnableFrontendAudio(enabled); }
+EXPORT size_t CALL NxEmuReadFrontendAudio(int16_t* stereo, size_t frames) {
+    return stereo ? AudioCore::Sink::ReadFrontendAudio(stereo, frames) : 0;
+}
 IModuleNotification * g_notify = nullptr;
 IModuleSettings * g_settings = nullptr;
 

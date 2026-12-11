@@ -1,5 +1,6 @@
 #include "input_manager.h"
 #include "input_settings.h"
+#include "frontend_bridge.h"
 #include <cstring>
 #include <memory>
 #include <nxemu-core/settings/identifiers.h>
@@ -14,6 +15,17 @@
 std::unique_ptr<InputManager> g_inputManager;
 IModuleNotification * g_notify = nullptr;
 IModuleSettings * g_settings = nullptr;
+
+EXPORT void CALL NxEmuSetFrontendRumble(NxEmuFrontendRumble callback, void* user)
+{
+    InputModule::FrontendBridge::Set(callback,user);
+}
+EXPORT void CALL NxEmuSetFrontendPointer(float x,float y,bool pressed)
+{
+    std::scoped_lock lock{InputModule::FrontendBridge::mutex};
+    auto& pointer=InputModule::FrontendBridge::pointer;
+    pointer.x=x; pointer.y=y; pointer.pressed=pressed;
+}
 
 void LoggingSettingChanged(const char * setting, void * /*userData*/)
 {
