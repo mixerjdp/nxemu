@@ -16,6 +16,7 @@ namespace {
 std::map<std::string,std::string> options;
 std::string system_dir, save_dir, image_path;
 unsigned ticks{}, videos{}, nonblack{}, audio_frames{}, nonzero_audio{};
+bool shutdown_requested{};
 const auto main_thread = std::this_thread::get_id();
 bool wrong_thread{};
 void RETRO_CALLCONV Logger(retro_log_level, const char* format, ...) {
@@ -38,6 +39,7 @@ bool RETRO_CALLCONV Environment(unsigned command, void* data) {
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE: static_cast<retro_log_callback*>(data)->log=Logger; return true;
     case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: return *static_cast<retro_pixel_format*>(data)==RETRO_PIXEL_FORMAT_XRGB8888;
     case RETRO_ENVIRONMENT_SET_GEOMETRY: return true;
+    case RETRO_ENVIRONMENT_SHUTDOWN: shutdown_requested=true; return true;
     default: return false;
     }
 }
@@ -48,8 +50,8 @@ void RETRO_CALLCONV Video(const void* data,unsigned w,unsigned h,size_t pitch) {
     for(unsigned y=0;y<h;y+=8) for(unsigned x=0;x<w;x+=8)
         any|=(*reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(data)+y*pitch+x*4)&0xffffff)!=0;
     nonblack+=any;
-    if(any && ticks%120==0) {
-        FILE* f{}; fopen_s(&f,image_path.c_str(),"wb");
+    if(any && ticks%300==0) {
+        FILE* f{}; const auto frame_path=save_dir+"/frame-"+std::to_string(ticks)+".ppm"; fopen_s(&f,frame_path.c_str(),"wb");
         if(f) { fprintf(f,"P6\n%u %u\n255\n",w,h);
             for(unsigned y=0;y<h;++y) for(unsigned x=0;x<w;++x) {
                 auto p=*reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(data)+y*pitch+x*4);
@@ -94,7 +96,7 @@ int main(int argc,char** argv) {
         if(!retro_load_game(&game)) { retro_deinit(); FreeLibrary(library); return 5; }
         const unsigned seconds=argc>5?atoi(argv[5]):20;
         auto next=std::chrono::steady_clock::now();
-        for(ticks=0;ticks<seconds*60;++ticks) {
+        for(ticks=0;ticks<seconds*60 && !shutdown_requested;++ticks) {
             if(test_reset && ticks==600) {
                 puts("Testing reset"); reset_videos=nonblack; reset_audio=nonzero_audio; retro_reset();
                 next=std::chrono::steady_clock::now();

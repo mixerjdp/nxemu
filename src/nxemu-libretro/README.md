@@ -80,6 +80,15 @@ RetroPad buttons/sticks support eight ports, with frontend deadzone, controller
 type selection, frontend rumble, single-pointer touch and common keyboard keys.
 Gyro, camera, microphone capture and frontend Amiibo selection are not bridged.
 
+Packages that contain several programs (for example Deathsmiles I-II, whose
+launcher starts each game as a separate program of the same NSP) are supported
+as in the standalone emulator. When the guest asks the console to run another
+program, the core queues the request, tears the session down on the frontend
+thread and relaunches that program index, carrying over the user channel. When a
+secondary program exits it returns to the program that started it; when the main
+program exits the core asks RetroArch to close the content. Reset always boots
+program 0 again.
+
 The core pauses guest execution when the frontend stops calling `retro_run`
 and resumes when calls return. Unload drains guest threads and disables module
 callbacks before unloading DLLs. Reset performs a clean unload and reload.
@@ -92,6 +101,18 @@ NxEmu has no corresponding state API; ordinary in-game saves are supported.
 tests\run-libretro-tests.ps1 -Rom "path\game.xci" -Seconds 20 -Reload
 tests\run-libretro-tests.ps1 -Rom "path\game.xci" -Seconds 25 -Reset
 ```
+
+To test through an installed RetroArch (network RetroPad on port 55400 and
+commands on 55355, enabled only for that session through an appended config):
+
+```powershell
+tests\run-retroarch-test.ps1 -Rom "path\game.nsp" -InputAt 20,30,40 -CaptureAt 35,50,65 -CloseAt 80
+```
+
+Screenshots go to RetroArch's `screenshots` directory and the log to
+`build\retroarch-test\retroarch.log`. Inspect the images; file size alone does not
+prove a correct frame. The ABI harness also dumps `frame-<tick>.ppm` every five
+seconds into the test save directory.
 
 The ABI harness checks nonblack video, nonzero PCM, frontend-thread callbacks,
 pause/resume and clean unloading/reloading. It sends test controller input and

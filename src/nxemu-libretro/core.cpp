@@ -33,6 +33,7 @@
 #include <nxemu-module-spec/operating_system.h>
 #include <nxemu-module-spec/system_loader.h>
 #include <nxemu-module-spec/video.h>
+#include <yuzu_common/fs/filesystem_interfaces.h>
 #include <yuzu_common/logging/backend.h>
 
 namespace {
@@ -299,7 +300,35 @@ void RETRO_CALLCONV Keyboard(bool down,unsigned key,uint32_t,uint16_t modifiers)
     if(down) modules->Modules().Input().Host().KeyboardKeyPress(mods,index,0);
     else modules->Modules().Input().Host().KeyboardKeyRelease(mods,index,0);
 }
+// Multi-program packages (e.g. Deathsmiles I-II) ask the console to start another program of the
+// same file. The guest threads only queue the request; retro_run relaunches on the frontend thread.
+using UserChannel = std::vector<std::vector<uint8_t>>;
+struct LaunchRequest {
+    int32_t program_index{0}, previous_program_index{-1};
+    ApplicationLaunchType launch_type{ApplicationLaunchType::FrontendInitiated};
+    UserChannel user_channel;
+};
+struct ProgramEvent { bool execute{}; uint32_t index{}; UserChannel user_channel; };
+std::mutex program_mutex;
+std::deque<ProgramEvent> program_events;
+std::atomic<bool> closing{};
+int32_t current_program_index{0}, previous_program_index{-1};
+void CALL CollectUserChannel(const uint8_t* data, uint32_t size, void* user) {
+    auto& channel = *static_cast<UserChannel*>(user);
+    if (data && size) channel.emplace_back(data, data + size); else channel.emplace_back();
+}
+void CALL ExecuteProgramRequested(uint32_t index, void*) {
+    if (closing || !modules) return;
+    ProgramEvent event{true, index, {}};
+    modules->Modules().OperatingSystem().ExportUserChannel(CollectUserChannel, &event.user_channel);
+    std::scoped_lock lock{program_mutex}; program_events.push_back(std::move(event));
+}
+void CALL ExitRequested(void*) {
+    if (closing) return;
+    std::scoped_lock lock{program_mutex}; program_events.push_back({});
+}
 void ReleaseGame() {
+    closing = true;
     loaded = false;
     pause_watchdog.request_stop();
     if (pause_watchdog.joinable()) pause_watchdog.join();
@@ -328,9 +357,11 @@ void ReleaseGame() {
     dependencies.clear();
     if (installed_keys_override) { _putenv_s("NXEMU_KEYS_DIR", previous_keys.c_str()); installed_keys_override = false; }
 }
-bool Load(const retro_game_info* game) {
-    if (!game || !game->path || !*game->path) return false;
+bool Launch(std::string path, LaunchRequest request) {
+    if (path.empty()) return false;
     ReleaseGame();
+    { std::scoped_lock lock{program_mutex}; program_events.clear(); }
+    closing = false;
     const char *system = nullptr, *save = nullptr;
     environment(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system);
     environment(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &save);
@@ -385,10 +416,23 @@ bool Load(const retro_game_info* game) {
     set_video(ReceiveFrame, nullptr); set_audio(true);
     if(set_rumble) set_rumble(ReceiveRumble,nullptr);
     modules->Modules().Video().UpdateFramebufferLayout(output_width, output_height);
-    loaded_path = game->path;
-    if (!modules->Modules().Systemloader().LoadRom(loaded_path.c_str(), 0, 0, -1, ApplicationLaunchType::FrontendInitiated)) {
+    loaded_path = path;
+    uint64_t program_id = 0;
+    {
+        // LoadRom applies the program index to the ID, so resolve the base program first.
+        IRomInfoPtr info(modules->Modules().Systemloader().RomInfo(loaded_path.c_str(), 0, 0));
+        if (info) info->ReadProgramId(program_id);
+    }
+    auto& os = modules->Modules().OperatingSystem();
+    os.RegisterExecuteProgramCallback(ExecuteProgramRequested, nullptr);
+    os.RegisterExitCallback(ExitRequested, nullptr);
+    for (const auto& entry : request.user_channel) os.PushUserChannelEntry(entry.data(), static_cast<uint32_t>(entry.size()));
+    Log("Starting program index " + std::to_string(request.program_index) +
+        (request.launch_type == ApplicationLaunchType::ApplicationInitiated ? " (requested by the application)." : "."));
+    if (!modules->Modules().Systemloader().LoadRom(loaded_path.c_str(), program_id, request.program_index, request.previous_program_index, request.launch_type)) {
         Log("Unable to load content; see save-directory/nxemu/log/nxemu_log.txt.", RETRO_LOG_ERROR); ReleaseGame(); return false;
     }
+    current_program_index = request.program_index; previous_program_index = request.previous_program_index;
     loaded = true; heartbeat = Now();
     pause_watchdog = std::jthread([](std::stop_token stop) {
         while (!stop.stop_requested()) {
@@ -403,6 +447,36 @@ bool Load(const retro_game_info* game) {
     environment(RETRO_ENVIRONMENT_SET_GEOMETRY, &geometry);
     Log("Content loaded in-process; Vulkan rendering, libretro XRGB8888 video and stereo audio.");
     return true;
+}
+bool Load(const retro_game_info* game) {
+    return game && game->path && *game->path && Launch(game->path, {});
+}
+void ProcessProgramEvents() {
+    std::deque<ProgramEvent> events;
+    { std::scoped_lock lock{program_mutex}; events.swap(program_events); }
+    if (events.empty()) return;
+    // One request is acted on per frame; the program that follows replaces the rest.
+    const ProgramEvent event = std::move(events.front());
+    const std::string path = loaded_path;
+    LaunchRequest request;
+    request.launch_type = ApplicationLaunchType::ApplicationInitiated;
+    request.previous_program_index = current_program_index;
+    if (event.execute) {
+        request.program_index = static_cast<int32_t>(event.index);
+        request.user_channel = event.user_channel;
+        Log("The application requested program index " + std::to_string(event.index) + ".");
+    } else if (current_program_index != 0) {
+        request.program_index = previous_program_index >= 0 ? previous_program_index : 0;
+        Log("The program exited; returning to program index " + std::to_string(request.program_index) + ".");
+    } else {
+        Log("The application exited.");
+        if (environment) environment(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
+        return;
+    }
+    if (!Launch(path, std::move(request))) {
+        Log("Could not start the requested program.", RETRO_LOG_ERROR);
+        if (environment) environment(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
+    }
 }
 }
 
@@ -450,6 +524,7 @@ RETRO_API void retro_reset() {
 }
 RETRO_API void retro_run() {
     try {
+        if (loaded && modules) ProcessProgramEvents();
         if (!loaded || !modules) { if (video_refresh) video_refresh(nullptr, output_width, output_height, 0); return; }
         {
             std::scoped_lock lock{state_mutex}; heartbeat = Now();
