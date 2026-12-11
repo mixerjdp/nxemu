@@ -37,9 +37,17 @@ public:
         method_sink.emplace_back(method, argument);
     }
 
+    virtual void StartUniformPrefetch() {}
+    /// Copies again unless prefetch is stopped
+    virtual void RefreshUniformPrefetch() {}
+    /// False when it wasn't prefetching
+    virtual bool StopUniformPrefetch() {
+        return false;
+    }
+
     /// The caller must stop the run before any executable method.
     virtual void PushMethodRun(u32 method, std::span<const CommandHeader> arguments) {
-        for (const auto& argument : arguments) {
+        for (const CommandHeader& argument : arguments) {
             method_sink.emplace_back(method++, argument.argument);
         }
     }
@@ -54,6 +62,8 @@ public:
     std::bitset<std::numeric_limits<u16>::max()> execution_mask{};
     std::vector<std::pair<u32, u32>> method_sink{};
     bool current_dirty{};
+    /// The parameters of the current call come from their own GP entry
+    bool current_payload{};
     GPUVAddr current_dma_segment;
 
 protected:

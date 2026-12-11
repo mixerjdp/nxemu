@@ -13,6 +13,7 @@
 
 #include <boost/container/small_vector.hpp>
 
+#include "video_settings.h"
 #include "yuzu_common/common_types.h"
 #include "yuzu_shader_recompiler/backend/spirv/emit_spirv.h"
 #include "yuzu_shader_recompiler/exception.h"
@@ -20,6 +21,7 @@
 #include "yuzu_video_core/renderer_vulkan/descriptor_limits.h"
 #include "yuzu_video_core/renderer_vulkan/vk_texture_cache.h"
 #include "yuzu_video_core/renderer_vulkan/vk_update_descriptor.h"
+#include "yuzu_video_core/texture_cache/samples_helper.h"
 #include "yuzu_video_core/texture_cache/types.h"
 #include "yuzu_video_core/vulkan_common/vulkan_device.h"
 
@@ -66,9 +68,10 @@ inline bool RasterizesLines(Shader::OutputTopology output,
 /// Smallest descriptor array handled as a bindless array
 constexpr u32 LARGE_IMAGE_ARRAY_SIZE = 64;
 
-inline u32 NumCombinedSamplers(const Shader::Info& info) {
+template <typename StageInfo>
+inline u32 NumCombinedSamplers(const StageInfo& info) {
     u32 num{};
-    for (const auto& desc : info.texture_descriptors) {
+    for (const Shader::TextureDescriptor& desc : info.texture_descriptors) {
         num += desc.is_direct ? 0U : desc.count;
     }
     return num;
@@ -77,7 +80,7 @@ inline u32 NumCombinedSamplers(const Shader::Info& info) {
 /// Number of combined samplers bound in descriptor set 1 instead of set 0
 inline u32 NumTableSetCombinedSamplers(const Shader::Info& info) {
     u32 num{};
-    for (const auto& desc : info.texture_descriptors) {
+    for (const Shader::TextureDescriptor& desc : info.texture_descriptors) {
         num += desc.in_table_set ? desc.count : 0U;
     }
     return num;
@@ -135,13 +138,13 @@ public:
         // Push descriptors retain the ordinary limits even when set 1 uses
         // MoltenVK argument buffers with the larger update-after-bind limits.
         if (use_push_descriptor && device->UsesUpdateAfterBindDescriptorSets()) {
-            if (const auto* violation = DescriptorLimitViolation(
+            if (const char* violation = DescriptorLimitViolation(
                     device->DescriptorLimits(), std::span{bindings.data(), bindings.size()},
                     color_attachments)) {
                 throw Shader::NotImplementedException("{}", violation);
             }
         }
-        if (const auto* violation = DescriptorLimitViolation(
+        if (const char* violation = DescriptorLimitViolation(
                 (use_push_descriptor && table_bindings.empty())
                     ? device->DescriptorLimits() : device->DescriptorSetLimits(),
                 std::span{all_bindings.data(), all_bindings.size()}, color_attachments)) {
@@ -184,7 +187,7 @@ public:
                                                 VkPipelineLayout pipeline_layout,
                                                 bool use_push_descriptor,
                                                 bool exclude_large_images = false) const {
-        auto template_entries = entries;
+        boost::container::small_vector<VkDescriptorUpdateTemplateEntry, 32> template_entries = entries;
         if (exclude_large_images) {
             template_entries.erase(
                 std::remove_if(template_entries.begin(), template_entries.end(), IsLargeImageArray),
@@ -213,19 +216,16 @@ public:
     vk::PipelineLayout CreatePipelineLayout(
         VkDescriptorSetLayout descriptor_set_layout,
         VkDescriptorSetLayout texture_table_set_layout = VK_NULL_HANDLE) const {
+        using Shader::Backend::SPIRV::GRAPHICS_PUSH_CONSTANTS_SIZE;
         using Shader::Backend::SPIRV::MAX_WRITE_TRACK_SLOTS;
-        using Shader::Backend::SPIRV::RenderAreaLayout;
-        using Shader::Backend::SPIRV::RescalingLayout;
         using Shader::Backend::SPIRV::WRITE_TRACK_OFFSET;
-        const u32 size_offset = is_compute ? sizeof(RescalingLayout::down_factor) : 0u;
         const u32 compute_size = WRITE_TRACK_OFFSET + MAX_WRITE_TRACK_SLOTS * 2 * sizeof(u32);
+        // Graphics: the rescaling data, the render area and the pointer windows
         const VkPushConstantRange range{
             .stageFlags = static_cast<VkShaderStageFlags>(
                 is_compute ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_ALL_GRAPHICS),
             .offset = 0,
-            .size = is_compute ? compute_size
-                               : static_cast<u32>(sizeof(RescalingLayout)) - size_offset +
-                                     static_cast<u32>(sizeof(RenderAreaLayout)),
+            .size = is_compute ? compute_size : GRAPHICS_PUSH_CONSTANTS_SIZE,
         };
         const std::array set_layouts{descriptor_set_layout, texture_table_set_layout};
         const u32 num_sets{texture_table_set_layout ? 2U : descriptor_set_layout ? 1U : 0U};
@@ -250,7 +250,7 @@ public:
             texel_buffer_views);
         Add(VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, stage, info.image_buffer_descriptors,
             texel_buffer_views);
-        for (const auto& desc : info.texture_descriptors) {
+        for (const Shader::TextureDescriptor& desc : info.texture_descriptors) {
             if (desc.is_direct) {
                 AddTable(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, stage, desc.count);
             } else if (desc.in_table_set) {
@@ -335,6 +335,10 @@ class RescalingPushConstant {
 public:
     explicit RescalingPushConstant() noexcept {}
 
+    explicit RescalingPushConstant(
+        const std::array<u32, NUM_TEXTURE_AND_IMAGE_SCALING_WORDS>& data) noexcept
+        : words{data} {}
+
     void PushTexture(bool is_rescaled) noexcept {
         *texture_ptr |= is_rescaled ? texture_bit : 0u;
         texture_bit <<= 1u;
@@ -371,19 +375,27 @@ public:
     std::array<f32, 4> words{};
 };
 
+template <typename StageInfo>
 inline void PushImageDescriptors(TextureCache& texture_cache,
                                  GuestDescriptorQueue& guest_descriptor_queue,
-                                 const Shader::Info& info, RescalingPushConstant& rescaling,
+                                 const StageInfo& info, RescalingPushConstant& rescaling,
                                  const VideoCommon::SamplerId*& samplers,
                                  const VideoCommon::ImageViewInOut*& views,
-                                 std::vector<VkDescriptorImageInfo>* texture_table = nullptr) {
+                                 std::vector<VkDescriptorImageInfo>* texture_table = nullptr,
+                                 std::span<const u8>* cached_table_scales = nullptr) {
     const u32 num_texture_buffers = Shader::NumDescriptors(info.texture_buffer_descriptors);
     const u32 num_image_buffers = Shader::NumDescriptors(info.image_buffer_descriptors);
     views += num_texture_buffers;
     views += num_image_buffers;
-    for (const auto& desc : info.texture_descriptors) {
+    const bool rescaling_active = videoSettings.resolution_info.active;
+    for (const Shader::TextureDescriptor& desc : info.texture_descriptors) {
         bool is_rescaled{};
         if (desc.is_direct) {
+            if (cached_table_scales) {
+                rescaling.PushTexture(cached_table_scales->front() != 0);
+                *cached_table_scales = cached_table_scales->subspan(1);
+                continue;
+            }
             // Every table entry is bound, whatever it holds. Entries that the image type of
             // the shader cannot view are replaced by the null image view.
             ImageView& null_view{texture_cache.GetImageView(VideoCommon::NULL_IMAGE_VIEW_ID)};
@@ -393,8 +405,8 @@ inline void PushImageDescriptors(TextureCache& texture_cache,
                 if (vk_image_view == VK_NULL_HANDLE ||
                     VideoCore::Surface::IsPixelFormatInteger(image_view.format)) {
                     vk_image_view = null_view.Handle(desc.type);
-                } else {
-                    is_rescaled |= texture_cache.IsRescaling(image_view);
+                } else if (rescaling_active && !is_rescaled) {
+                    is_rescaled = texture_cache.IsRescaling(image_view);
                 }
                 texture_table->push_back({
                     .sampler = VK_NULL_HANDLE,
@@ -405,31 +417,52 @@ inline void PushImageDescriptors(TextureCache& texture_cache,
             rescaling.PushTexture(is_rescaled);
             continue;
         }
-        for (u32 index = 0; index < desc.count; ++index) {
-            const VideoCommon::ImageViewId image_view_id{(views++)->id};
-            const VideoCommon::SamplerId sampler_id{*(samplers++)};
-            ImageView& image_view{texture_cache.GetImageView(image_view_id)};
-            const VkImageView vk_image_view{image_view.Handle(desc.type)};
-            const Sampler& sampler{texture_cache.GetSampler(sampler_id)};
-            const bool use_fallback_sampler{sampler.HasAddedAnisotropy() &&
-                                            !image_view.SupportsAnisotropy()};
-            const VkSampler vk_sampler{use_fallback_sampler ? sampler.HandleWithDefaultAnisotropy()
-                                                            : sampler.Handle()};
-            if (desc.in_table_set) {
+        bool has_prev{};
+        VideoCommon::ImageViewId prev_view_id{};
+        VideoCommon::SamplerId prev_sampler_id{};
+        VkImageView prev_vk_image_view{};
+        VkSampler prev_vk_sampler{};
+        const auto resolve_combined = [&](VideoCommon::ImageViewId image_view_id,
+                                          VideoCommon::SamplerId sampler_id) {
+            if (!has_prev || image_view_id != prev_view_id || sampler_id != prev_sampler_id) {
+                ImageView& image_view{texture_cache.GetImageView(image_view_id)};
+                prev_vk_image_view = image_view.Handle(desc.type);
+                if (desc.samples_from_binding) [[unlikely]] {
+                    VideoCommon::CheckQueriedTextureSamples(
+                        desc.is_multisample, static_cast<u32>(image_view.Samples()));
+                }
+                const Sampler& sampler{texture_cache.GetSampler(sampler_id)};
+                const bool use_fallback_sampler{sampler.HasAddedAnisotropy() &&
+                                                !image_view.SupportsAnisotropy()};
+                prev_vk_sampler = use_fallback_sampler ? sampler.HandleWithDefaultAnisotropy()
+                                                       : sampler.Handle();
+                if (rescaling_active && !is_rescaled) {
+                    is_rescaled = texture_cache.IsRescaling(image_view);
+                }
+                prev_view_id = image_view_id;
+                prev_sampler_id = sampler_id;
+                has_prev = true;
+            }
+        };
+        if (desc.in_table_set) {
+            for (u32 index = 0; index < desc.count; ++index) {
+                resolve_combined((views++)->id, *(samplers++));
                 texture_table->push_back({
-                    .sampler = vk_sampler,
-                    .imageView = vk_image_view,
+                    .sampler = prev_vk_sampler,
+                    .imageView = prev_vk_image_view,
                     .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
                 });
-            } else {
-                guest_descriptor_queue.AddSampledImage(vk_image_view, vk_sampler);
             }
-            is_rescaled |= texture_cache.IsRescaling(image_view);
+        } else {
+            for (u32 index = 0; index < desc.count; ++index) {
+                resolve_combined((views++)->id, *(samplers++));
+                guest_descriptor_queue.AddSampledImage(prev_vk_image_view, prev_vk_sampler);
+            }
         }
         // SPIR-V allocates one scaling bit per descriptor, including array descriptors.
         rescaling.PushTexture(is_rescaled);
     }
-    for (const auto& desc : info.image_descriptors) {
+    for (const Shader::ImageDescriptor& desc : info.image_descriptors) {
         bool is_rescaled{};
         for (u32 index = 0; index < desc.count; ++index) {
             ImageView& image_view{texture_cache.GetImageView((views++)->id)};
@@ -442,7 +475,10 @@ inline void PushImageDescriptors(TextureCache& texture_cache,
         }
         rescaling.PushImage(is_rescaled);
     }
-    // Only graphics shaders index the sampler table with runtime handles.
+    if (cached_table_scales) {
+        return;
+    }
+    // Only graphics shaders without a cached table come here. They bind the whole sampler table.
     for (u32 index = 0; index < info.runtime_sampler_count; ++index) {
         const Sampler& sampler{texture_cache.GetSampler(texture_cache.GetGraphicsSamplerId(index))};
         // The sampled image is unknown here, so the guest anisotropy is kept as is.

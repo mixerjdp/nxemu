@@ -24,7 +24,7 @@ public:
     u64 ReadInstruction(u32 address) override {return source.ReadInstruction(address);}
     u32 ReadCbufValue(u32 bank,u32 offset) override {return source.ReadCbufValue(bank,offset);}
     u32 ReadCbufSize(u32 bank) override {
-        const auto size=source.ReadCbufSize(bank);
+        const u32 size=source.ReadCbufSize(bank);
         return size?size:source.HasCapturedCbufBank(bank)?UINT32_MAX:0;
     }
     u32 ReadTextureTableSize() override {return source.ReadTextureTableSize();}
@@ -32,6 +32,7 @@ public:
     Shader::TextureType ReadTextureType(u32 handle) override {return source.ReadTextureType(handle);}
     Shader::TexturePixelFormat ReadTexturePixelFormat(u32 handle) override {return source.ReadTexturePixelFormat(handle);}
     bool IsTexturePixelFormatInteger(u32 handle) override {return source.IsTexturePixelFormatInteger(handle);}
+    u32 ReadTextureSamples(u32 handle) override {return source.ReadTextureSamples(handle);}
     u32 ReadViewportTransformState() override {return source.ReadViewportTransformState();}
     u32 TextureBoundBuffer() const override {return source.TextureBoundBuffer();}
     u32 LocalMemorySize() const override {return source.LocalMemorySize();}

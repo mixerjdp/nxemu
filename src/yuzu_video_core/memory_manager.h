@@ -8,6 +8,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <optional>
+#include <span>
 #include <vector>
 #include <boost/container/small_vector.hpp>
 
@@ -67,7 +68,7 @@ public:
 
     template <typename T>
     [[nodiscard]] T* GetPointer(GPUVAddr addr) {
-        const auto address{GpuToCpuAddress(addr)};
+        const std::optional<DAddr> address{GpuToCpuAddress(addr)};
         if (!address) {
             return {};
         }
@@ -103,8 +104,18 @@ public:
      * being flushed.
      */
     void ReadBlockUnsafe(GPUVAddr gpu_src_addr, void* dest_buffer, std::size_t size) const;
+    // Compare the same bytes as ReadBlockUnsafe, with no flush and no full-range copy.
+    [[nodiscard]] bool MatchesBlockUnsafe(GPUVAddr gpu_addr, std::span<const u8> expected) const;
     void WriteBlockUnsafe(GPUVAddr gpu_dest_addr, const void* src_buffer, std::size_t size);
+    void WriteBlockForGpuReadback(GPUVAddr gpu_dest_addr, const void* src_buffer, std::size_t size);
+    bool TryRunInPlaceGpuReadback(GPUVAddr gpu_dest_addr, std::size_t size,
+                                  void (*fn)(u8*, u64, void*), void* user);
     void WriteBlockCached(GPUVAddr gpu_dest_addr, const void* src_buffer, std::size_t size);
+    /// Empty when the upload is not one contiguous device range
+    std::optional<DAddr> WriteConstBufferCached(GPUVAddr gpu_dest_addr, const void* src_buffer,
+                                               std::size_t size);
+
+    void PrepareEngineWrite(GPUVAddr gpu_addr, uint64_t size);
 
     /**
      * Checks if a gpu region can be simply read with a pointer.
@@ -129,6 +140,9 @@ public:
     boost::container::small_vector<std::pair<GPUVAddr, std::size_t>, 32> GetSubmappedRange(
         GPUVAddr gpu_addr, std::size_t size) const;
 
+    boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> GetSubmappedDeviceRange(
+        GPUVAddr gpu_addr, std::size_t size) const;
+
     GPUVAddr Map(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size,
                  PTEKind kind = PTEKind::INVALID, bool is_big_pages = true);
     GPUVAddr MapSparse(GPUVAddr gpu_addr, std::size_t size, bool is_big_pages = true);
@@ -144,6 +158,10 @@ public:
                        VideoCommon::CacheType which = VideoCommon::CacheType::All) const;
 
     size_t MaxContinuousRange(GPUVAddr gpu_addr, size_t size) const;
+
+    /// Translates gpu_addr and clamps size to the range mapped linearly from it, in one pass
+    /// when the range stays in a mapped big page. Size 0 means nothing usable is mapped.
+    std::optional<DAddr> GpuToCpuAddressClamped(GPUVAddr gpu_addr, u32& size) const;
 
     bool IsWithinGPUAddressRange(GPUVAddr gpu_addr) const {
         return gpu_addr < address_space_size;
@@ -179,9 +197,9 @@ private:
     void ReadBlockImpl(GPUVAddr gpu_src_addr, void* dest_buffer, std::size_t size,
                        VideoCommon::CacheType which) const;
 
-    template <bool is_safe>
-    void WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffer, std::size_t size,
-                        VideoCommon::CacheType which);
+    template <bool is_safe, bool record_range = false>
+    std::optional<DAddr> WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffer,
+                                        std::size_t size, VideoCommon::CacheType which);
 
     template <bool is_big_page>
     [[nodiscard]] std::size_t PageEntryIndex(GPUVAddr gpu_addr) const {
@@ -228,8 +246,8 @@ private:
         SmallPages = 3,
     };
 
-    std::vector<u64> entries;
-    std::vector<u64> big_entries;
+    Common::VirtualBuffer<u64> entries;
+    Common::VirtualBuffer<u64> big_entries;
     void PrepareSmallPageMapping(GPUVAddr gpu_addr, size_t size);
 
     void NotifyMappingChanged(GPUVAddr gpu_addr, DAddr dev_addr, size_t size,
@@ -259,7 +277,7 @@ private:
     std::atomic<u32> mapping_updates_in_progress{};
     Common::VirtualBuffer<u32> big_page_table_dev;
 
-    std::vector<u64> big_page_continuous;
+    Common::VirtualBuffer<u64> big_page_continuous;
     boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> page_stash{};
     boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> page_stash2{};
 
@@ -269,6 +287,7 @@ private:
 
     const size_t unique_identifier;
     std::unique_ptr<VideoCommon::InvalidationAccumulator> accumulator;
+    bool accumulated_other_than_const_buffers{};
 
     static std::atomic<size_t> unique_identifier_generator;
 

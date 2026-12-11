@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <string>
+#include <nxemu-core/settings/identifiers.h>
 #include <nxemu-module-spec/video.h>
 #include <yuzu_common/common_types.h>
 
@@ -35,24 +37,28 @@ struct ResolutionScalingInfo
     }
 };
 
-void UpdateGPUAccuracy();
-bool IsGPULevelExtreme();
-bool IsGPULevelHigh();
-bool IsDMALevelDefault();
-bool IsDMALevelSafe();
-bool UseSafeDMAReads();
+std::string DescribeGpuAccuracy();
 bool IsGpuCommandSynchronizationEnabled();
+bool IsGpuThreadSplit();
+bool IsStrictComputeOrderingEnabled();
+bool IsUntrackedStoreReadbackSkipped();
 bool IsGpuReadbackExact();
+bool IsReadbackWaitSkipped();
 bool IsLegacyFsrEnabled();
 void TranslateResolutionInfo(ResolutionSetup setup, ResolutionScalingInfo & info);
 void UpdateRescalingInfo();
 
 } // namespace Settings
 
+#ifdef __APPLE__
+inline constexpr RendererBackend DefaultRendererBackend = RendererBackend::Metal;
+#else
+inline constexpr RendererBackend DefaultRendererBackend = RendererBackend::Vulkan;
+#endif
+
 struct VideoSettings
 {
     RendererBackend renderer_backend;
-    ShaderBackend shader_backend;
     int32_t vulkan_device;
 
     bool use_disk_shader_cache;
@@ -87,7 +93,6 @@ struct VideoSettings
     u8 bg_green;
     u8 bg_blue;
 
-    GpuAccuracy current_gpu_accuracy;
     AstcRecompression astc_recompression;
     AstcRecompression global_astc_recompression;
     VramUsageMode vram_usage_mode;
@@ -96,25 +101,38 @@ struct VideoSettings
     bool global_renderer_force_max_clock;
     AstcDecodeMode accelerate_astc;
     AstcDecodeMode global_accelerate_astc;
-    GpuAccuracy gpu_accuracy;
-    GpuAccuracy global_gpu_accuracy;
-    int32_t dma_accuracy;
-    int32_t global_dma_accuracy;
     AnisotropyMode max_anisotropy;
     AnisotropyMode global_max_anisotropy;
     bool async_presentation;
     bool global_async_presentation;
     bool use_reactive_flushing;
     bool global_use_reactive_flushing;
+    bool background_gpu_readbacks;
+    bool global_background_gpu_readbacks;
+    bool skip_readback_wait;
+    bool global_skip_readback_wait;
     bool gpu_command_synchronization;
     bool global_gpu_command_synchronization;
-    bool fast_gpu_readback;
+    bool split_gpu_thread;
+    bool global_split_gpu_thread;
+    bool strict_compute_ordering;
+    bool global_strict_compute_ordering;
+    bool skip_untracked_store_readback;
+    bool global_skip_untracked_store_readback;
+
+    bool check_modified_textures;
+    bool wait_for_async_flush;
+    bool precise_occlusion_queries;
+    bool accurate_conditional_rendering;
+    bool resume_query_counters;
+    bool use_calculated_index_bounds;
+    bool safe_dma_reads;
+    DmaAccuracy dma_accuracy;
+    bool exact_gpu_readback;
+    bool fences_wait_for_gpu_thread;
 
     bool use_asynchronous_shaders;
     bool global_use_asynchronous_shaders;
-    int32_t nxshader_warmup_mode;
-    int32_t nxshader_initial_minimum;
-    int32_t nxshader_initial_seconds;
     bool use_fast_gpu_time;
     bool global_use_fast_gpu_time;
     bool use_vulkan_driver_pipeline_cache;
@@ -124,6 +142,10 @@ struct VideoSettings
     bool global_use_video_framerate;
     bool barrier_feedback_loops;
     bool global_barrier_feedback_loops;
+    bool fast_shader_math;
+    bool global_fast_shader_math;
+    bool skip_conditional_render_wait;
+    bool global_skip_conditional_render_wait;
 
     bool renderer_debug;
     bool renderer_shader_feedback;

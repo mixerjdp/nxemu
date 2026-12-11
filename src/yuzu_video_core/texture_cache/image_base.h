@@ -43,8 +43,10 @@ enum class ImageFlagBits : u32 {
 
     AsynchronousDecode = 1 << 16,
     IsDecoding = 1 << 17, ///< Is currently being decoded asynchronously.
-    DownloadQueued = 1 << 18, ///< Temporary mark while deduplicating a download batch.
+    DownloadQueued = 1 << 18, ///< Image has a swizzle download queued in uncommitted_downloads.
     NativeReadTracked = 1 << 19, ///< Native reads require GPU-written image data downloaded.
+    EagerAliasSync = 1 << 20, ///< Synced from an alias while sampled; synced when that alias
+                              ///< stops being a render target instead.
 };
 DECLARE_ENUM_FLAG_OPERATORS(ImageFlagBits)
 
@@ -95,6 +97,8 @@ struct ImageBase {
     u32 scale_rating = 0;
     u64 scale_tick = 0;
     bool has_scaled = false;
+    // A linked image has been added or had its contents updated since the last alias scan.
+    bool aliases_dirty = false;
 
     size_t channel = 0;
     // Page-table storage owning this image; garbage collection can run on another channel.
@@ -107,6 +111,10 @@ struct ImageBase {
     VAddr cpu_addr_end = 0;
 
     u64 modification_tick = 0;
+    /// Host command buffer tick of the last GPU write
+    u64 host_write_tick = 0;
+    /// Host command buffer tick of the last attachment clear
+    u64 host_clear_tick = 0;
     /// Modification tick of the contents last written back to guest memory
     u64 published_tick = 0;
     /// The last write back only covered the pages the CPU observed
@@ -115,8 +123,12 @@ struct ImageBase {
     u64 gpu_write_tick = 0;
     /// Attachment barrier tick, plus one, of the last write to the image as a render target
     u64 attachment_write_tick = 0;
-    /// Frame in which the image was first bound as a render target
-    u64 first_render_frame = std::numeric_limits<u64>::max();
+    /// Last frame in which the image was bound as a render target
+    u64 last_render_frame = std::numeric_limits<u64>::max();
+    /// Last frame in which the image was prepared for a real non-target use (sampling/copy/blit)
+    u64 last_eager_use_frame = std::numeric_limits<u64>::max();
+    /// Bit N is set when the image was bound as a render target N frames before last_render_frame
+    u32 render_frame_bits = 0;
     size_t lru_index = SIZE_MAX;
 
     std::array<u32, MAX_MIP_LEVELS> mip_level_offsets{};
@@ -129,6 +141,8 @@ struct ImageBase {
 
     std::vector<AliasedImage> aliased_images;
     std::vector<ImageId> overlapping_images;
+    /// Overlapping images with several samples, kept to avoid walking the list on each draw
+    u32 msaa_overlap_count = 0;
     ImageMapId map_view_id{};
 };
 

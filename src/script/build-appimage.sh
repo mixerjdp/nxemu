@@ -53,8 +53,8 @@ if ! $skip_build; then
     need cmake
     need ninja
     need pkg-config
-    if ! pkg-config --exists wayland-client wayland-egl wayland-cursor egl xkbcommon dbus-1; then
-        echo "Missing build packages: wayland-client, wayland-egl, wayland-cursor, egl, xkbcommon and dbus-1 development files." >&2
+    if ! pkg-config --exists wayland-client wayland-egl wayland-cursor egl xkbcommon x11 xext xcursor xi xfixes xrandr xscrnsaver xtst dbus-1; then
+        echo "Missing build packages: wayland-client, wayland-egl, wayland-cursor, egl, xkbcommon, x11 (xext, xcursor, xi, xfixes, xrandr, xscrnsaver, xtst) and dbus-1 development files." >&2
         exit 1
     fi
     jobs="${NXEMU_BUILD_JOBS:-2}"
@@ -143,8 +143,10 @@ install_module loader libnxemu-loader.so
 install_module cpu libnxemu-cpu.so
 install_module video libnxemu-video.so
 install_module operating_system libnxemu-os.so
+install_module input libnxemu-input.so
 rm -rf "$appdir/usr/bin/ui" "$appdir/usr/bin/user"
 cp "$runtime_dir/nxemu.lang" "$appdir/usr/bin/nxemu.lang"
+cp "$root/config/game_defaults.json" "$appdir/usr/bin/game_defaults.json"
 cp -a "$runtime_dir/ui" "$appdir/usr/bin/ui"
 # The mods that ship with NxEmu: the game folders of external/nxemu-switch-mods, with their licenses.
 rm -rf "$appdir/usr/bin/mods"
@@ -160,6 +162,7 @@ done
     --deploy-deps-only "$appdir/usr/bin/modules/cpu/libnxemu-cpu.so" \
     --deploy-deps-only "$appdir/usr/bin/modules/video/libnxemu-video.so" \
     --deploy-deps-only "$appdir/usr/bin/modules/operating_system/libnxemu-os.so" \
+    --deploy-deps-only "$appdir/usr/bin/modules/input/libnxemu-input.so" \
     --exclude-library 'libGL.so*' \
     --exclude-library 'libGLESv2.so*' \
     --exclude-library 'libEGL.so*' \

@@ -47,20 +47,30 @@ public:
     void PushGPUEntries(int32_t bindId, const uint64_t * commandList, uint32_t commandListSize, const uint32_t * prefetchCommandlist, uint32_t prefetchCommandlistSize) override;
     void PushCommandBuffer(int32_t bindId, const uint32_t * commandList, uint32_t commandListSize) override;
     RasterizerDownloadArea HandleRasterizerDownload(const uint8_t * pointer, uint64_t size, RasterizerDownloadArea current_area) override;
-    void HandleRasterizerWrite(const uint8_t * pointer, uint64_t size, uint64_t * last_page, RasterizerDirtyCollect collect, void * user_data) override;
+    void HandleRasterizerWrite(const uint8_t * pointer, uint64_t size, uint64_t * last_page, RasterizerDirtyCollect collect, void * user_data, bool wait_protected_downloads = true) override;
+    void HandleRasterizerCoarseWrite(const uint8_t * pointer, uint64_t size, RasterizerDirtyCollect collect, void * user_data) override;
     void DeregisterHostAction(uint32_t syncpoint_id, uint32_t handle) override;
     uint32_t HostSyncpointValue(uint32_t id) override;
     void HostSyncpointIncrement(uint32_t id) override;
     uint32_t HostSyncpointRegisterAction(uint32_t fence_id, uint32_t target_value, HostActionCallback operation, uint32_t slot, void * userData) override;
+    void SyncpointRegisterCompletionAction(uint32_t fence_id, uint32_t target_value, HostActionCallback operation, uint32_t slot, void * userData) override;
+    bool IsSyncpointCompleted(uint32_t fence_id, uint32_t target_value) override;
+    void SyncpointRegisterGuestAction(uint32_t fence_id, uint32_t target_value, HostActionCallback operation, uint32_t slot, void * userData) override;
     bool WaitHost(uint32_t syncpoint_id, uint32_t expected_value, std::stop_token stop) override;
     uint32_t ShadersBuilding() override;
+    void ContinueShadersInBackground() override;
+    void BackgroundShaderProgress(uint32_t & done, uint32_t & total) override;
+    const char * RendererName() override;
     VideoPresentationState GetPresentationState() override;
+    void MeasureGpuTime(bool measure) override;
+    uint64_t GpuTimeNs() override;
     bool UseNvdec() override;
     void ClearCdmaInstance(uint32_t id) override;
     void PushCommandBufferWithResources(int32_t bindId, const uint32_t* commandList,
         uint32_t commandListSize, void* resources, void (*release)(void*)) override;
     uint32_t GetAppletCaptureBuffer(uint8_t * out, uint32_t out_size) override;
     void InvalidateMemory(const uint8_t * pointer, uint64_t size) override;
+    uint64_t InvalidateNceMemory(const uint8_t * pointer, uint64_t size, uint64_t max_coalesce_size) override;
     void NotifyWindowChanged() override;
     uint32_t GetLinearAppletCaptureBuffer(uint8_t * out, uint32_t out_size, uint32_t * out_width, uint32_t * out_height) override;
     bool ProcessShaderProfile(const ShaderProfileTask& task,IShaderProfileProgress& progress,

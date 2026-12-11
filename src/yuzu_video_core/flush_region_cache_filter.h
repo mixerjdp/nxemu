@@ -16,7 +16,7 @@ class FlushRegionCacheFilter {
     static constexpr u64 AddressLimit = u64{1} << AddressBits;
     static constexpr size_t WordCount = ((AddressLimit >> PageBits) + 63) / 64;
     static constexpr std::array Types{CacheType::TextureCache, CacheType::QueryCache,
-                                      CacheType::BufferCache};
+                                      CacheType::BufferCache, CacheType::ShaderCache};
 
 public:
     void Register(DAddr addr, u64 size, CacheType types) noexcept {
@@ -54,7 +54,7 @@ public:
         if (addr >= AddressLimit || size > AddressLimit - addr) {
             return requested;
         }
-        const auto fallback = static_cast<CacheType>(unbounded.load(std::memory_order_acquire));
+        const CacheType fallback = static_cast<CacheType>(unbounded.load(std::memory_order_acquire));
         const u64 first = addr >> PageBits;
         const u64 last = (addr + size - 1) >> PageBits;
         for (size_t cache = 0; cache < Types.size(); ++cache) {

@@ -27,6 +27,7 @@
 #include "yuzu_video_core/renderer_vulkan/fixed_pipeline_state.h"
 #include "yuzu_video_core/renderer_vulkan/descriptor_lookup.h"
 #include "yuzu_video_core/renderer_vulkan/vk_buffer_cache.h"
+#include "yuzu_video_core/pointer_windows.h"
 #include "yuzu_video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "yuzu_video_core/renderer_vulkan/vk_texture_cache.h"
 #include "yuzu_video_core/vulkan_common/vulkan_wrapper.h"
@@ -162,6 +163,14 @@ public:
 
     void Configure(bool is_indexed);
 
+    // False when the draw has to be configured in full
+    [[nodiscard]] bool ConfigureReused(bool is_indexed);
+    [[nodiscard]] bool ConfigureKeptBuffers(bool is_indexed);
+
+    [[nodiscard]] bool HasReusableBindings() const noexcept {
+        return reusable_bindings;
+    }
+
     /// recipe_prefix: the recipe recorder's memo for the matched key, valid until the next call.
     [[nodiscard]] GraphicsPipeline* Next(const GraphicsPipelineCacheKey& current_key,
                                          u64*& recipe_prefix) noexcept {
@@ -173,11 +182,11 @@ public:
             recipe_prefix = &shared_recipe_prefix;
             return this;
         }
-        const auto it{std::find(transition_keys.begin(), transition_keys.end(), current_key)};
+        const std::vector<GraphicsPipelineCacheKey>::iterator it{std::find(transition_keys.begin(), transition_keys.end(), current_key)};
         if (it == transition_keys.end()) {
             return nullptr;
         }
-        const auto index{std::distance(transition_keys.begin(), it)};
+        const std::ptrdiff_t index{std::distance(transition_keys.begin(), it)};
         recipe_prefix = &transition_recipe_prefixes[index];
         return transitions[index];
     }
@@ -198,8 +207,8 @@ public:
     }
 
     template <typename Spec>
-    static auto MakeConfigureSpecFunc() {
-        return [](GraphicsPipeline* pl, bool is_indexed) { pl->ConfigureImpl<Spec>(is_indexed); };
+    static void ConfigureSpec(GraphicsPipeline* pl, bool is_indexed) {
+        pl->ConfigureImpl<Spec>(is_indexed);
     }
 
     /// Whether a pipeline of this key takes its topology from the draw: list and strip topologies
@@ -264,8 +273,25 @@ private:
     /// Returns the color attachments the draw writes
     [[nodiscard]] u32 ColorWriteMask() const;
 
+    void RequestRenderPass();
+
+    void UpdateRuntimeTextureTable(const VideoCommon::RuntimeTextureTable& table);
     void ConfigureDraw(const RescalingPushConstant& rescaling,
                        const RenderAreaPushConstant& render_are);
+
+    enum class KeptTextures { Same, Changed, Failed };
+
+    [[nodiscard]] KeptTextures UpdateKeptTextures(bool may_change);
+    [[nodiscard]] bool ReadTextureHandles();
+    [[nodiscard]] bool ConfigureKeptImages(bool is_indexed);
+
+    void BindStorageBuffers(size_t stage);
+    /// Reads the pointer tables of the pipeline's stages and groups what they point to into the
+    /// pointer windows
+    void UpdatePointerWindows();
+    void BindTextureBuffers(size_t stage, const VideoCommon::ImageViewInOut*& views_it);
+    void AddKeptEntries(size_t& entry, size_t end);
+    void ConfigureKeptDraw();
 
     /// Reads the pixel local textures of the fragment stage from the color attachments they
     /// sample when the draw allows it, unbinding their views. Returns the shader selectors.
@@ -298,9 +324,89 @@ private:
     std::vector<GraphicsPipelineCacheKey> transition_keys;
     std::vector<GraphicsPipeline*> transitions;
 
+    struct DrawCache {
+        boost::container::small_vector<VideoCommon::ImageViewInOut, 8> descriptor_views;
+        boost::container::small_vector<VideoCommon::SamplerId, 8> descriptor_samplers;
+        boost::container::small_vector<u32, 8> sampler_handles;
+        boost::container::small_vector<u32, 8> cached_view_indices;
+        boost::container::small_vector<VideoCommon::ImageViewId, 8> cached_view_ids;
+        boost::container::small_vector<u32, 8> cached_sampler_handles;
+        boost::container::small_vector<VideoCommon::SamplerId, 8> cached_samplers;
+
+        /// Guest bytes holding the texture handles of a pipeline with large descriptor arrays
+        struct HandleRange {
+            u8 stage{};
+            u8 bank{};
+            u32 offset{};
+            u32 size{};
+            size_t snapshot_offset{};
+        };
+        /// Descriptors pushed by an earlier draw, with the state they were resolved from
+        struct LargeCacheEntry {
+            bool valid{};
+            bool via_header{};
+            bool rescaling_active{};
+            u64 lru_use{};
+            u64 cbuf_hash{};
+            u64 runtime_table_epoch{};
+            u64 image_view_epoch{};
+            u64 frame_tick{};
+            u64 cpu_modified_epoch{};
+            u64 structure_epoch{};
+            u64 alias_dirty_epoch{};
+            u64 runtime_table_version{};
+            u32 max_tic{};
+            u32 max_tsc{};
+            boost::container::small_vector<VideoCommon::ImageViewInOut, 8> rt_views;
+            /// Sampled images that need a sync when one of their aliases is written
+            boost::container::small_vector<VideoCommon::ImageId, 4> aliased_images;
+            std::vector<u8> cbuf_bytes;
+            std::array<std::vector<DescriptorUpdateEntry>, NUM_STAGES> stage_entries;
+            std::vector<VkDescriptorImageInfo> texture_table;
+            std::array<u32, Shader::Backend::SPIRV::NUM_TEXTURE_AND_IMAGE_SCALING_WORDS>
+                rescaling{};
+            VideoCommon::RenderTargets render_targets{};
+        };
+        struct LargeCache {
+            static constexpr size_t SLOTS = 16;
+            static constexpr size_t MAX_BYTES = 128 * 1024;
+            bool supported{};
+            boost::container::small_vector<HandleRange, 8> ranges;
+            size_t total_bytes{};
+            u64 lru_clock{};
+            std::array<LargeCacheEntry, SLOTS> entries;
+        };
+        /// Allocated only by pipelines that use it
+        std::unique_ptr<LargeCache> large_cache;
+    };
+
+    static constexpr u8 INVALID_STAGE_SLOT = 0xFF;
+    static inline const CompactStageInfo EMPTY_STAGE_INFO{};
+
+    [[nodiscard]] const CompactStageInfo& StageInfo(size_t stage) const noexcept {
+        const u8 slot = stage_slots[stage];
+        return slot != INVALID_STAGE_SLOT ? stage_infos[slot] : EMPTY_STAGE_INFO;
+    }
+
+    DrawCache& EnsureDrawCache() {
+        if (!draw_cache) [[unlikely]] {
+            draw_cache = std::make_unique<DrawCache>();
+            draw_cache->descriptor_views.resize(num_image_elements - num_runtime_image_elements);
+            draw_cache->descriptor_samplers.resize(num_textures);
+            draw_cache->sampler_handles.resize(num_textures);
+        }
+        return *draw_cache;
+    }
+
     std::array<vk::ShaderModule, NUM_STAGES> spv_modules;
 
-    std::array<Shader::Info, NUM_STAGES> stage_infos;
+    std::vector<CompactStageInfo> stage_infos;
+    std::array<u8, NUM_STAGES> stage_slots{INVALID_STAGE_SLOT, INVALID_STAGE_SLOT,
+                                           INVALID_STAGE_SLOT, INVALID_STAGE_SLOT,
+                                           INVALID_STAGE_SLOT};
+    u8 fragment_color_write_mask{};
+    // Full compile-time Shader::Info array; released as soon as native pipeline creation finishes.
+    std::unique_ptr<std::array<Shader::Info, NUM_STAGES>> build_stage_infos;
     std::array<u8, Maxwell::NumVertexAttributes> vertex_attribute_components{};
     VertexInputMapping vertex_input_mapping;
     VkPipelineStageFlags image_write_stages{};
@@ -310,10 +416,28 @@ private:
     u32 num_image_elements{};
     size_t num_descriptor_entries{};
 
-    // Used only by the GPU thread; queued commands use GuestDescriptorQueue's own copies.
-    boost::container::small_vector<VideoCommon::ImageViewInOut, 64> descriptor_views;
-    boost::container::small_vector<VideoCommon::SamplerId, 64> descriptor_samplers;
+    // Used only by the GPU thread; lazily allocated on first draw so warmed-up pipelines pay 0 B.
+    std::unique_ptr<DrawCache> draw_cache;
     std::unique_ptr<DrawDescriptorCache<VideoCommon::SamplerId>> sampler_lookup;
+    u64 cached_descriptor_epoch{};
+
+    u32 enabled_stage_mask{};
+    std::array<u32, NUM_STAGES> handle_cbuf_masks{};
+    bool binds_only_uniform_buffers{};
+    /// No binding is written by the draw or changes with each draw
+    bool has_stable_bindings{};
+    /// A stage searches storage buffer windows over memory reached through loaded pointers
+    bool uses_pointer_windows{};
+    /// The ranges bound for this draw and the words the shaders read
+    VideoCommon::PointerWindows pointer_windows{};
+    VideoCommon::PointerWindowBuilder pointer_window_builder;
+    bool reusable_bindings{};
+    std::vector<DescriptorUpdateEntry> kept_entries;
+    std::array<u32, NUM_STAGES> kept_uniform_entries{};
+    std::array<u32, NUM_STAGES> kept_image_entries{};
+    std::array<u32, Shader::Backend::SPIRV::NUM_TEXTURE_AND_IMAGE_SCALING_WORDS> kept_rescaling{};
+    bool kept_uses_render_area{};
+    std::array<f32, 4> kept_render_area{};
 
     // Pixel local texture reads of the fragment stage in selector order, and their views
     boost::container::static_vector<Shader::PixelLocalRead, Shader::MAX_PIXEL_LOCAL_READS>
@@ -325,8 +449,13 @@ private:
     DescriptorAllocator descriptor_allocator;
 
     // Texture and sampler tables indexed by runtime handles, bound as descriptor set 1.
-    // The set is only written again when its contents change or a new tick starts.
+    // Runtime-only tables retain an immutable descriptor set across submissions.
     bool uses_texture_table{};
+    u32 runtime_image_count{};
+    u32 runtime_sampler_count{};
+    u32 num_runtime_image_elements{};
+    std::vector<u8> runtime_table_scales;
+    u64 runtime_table_version{};
     vk::DescriptorSetLayout texture_table_set_layout;
     DescriptorAllocator texture_table_allocator;
     boost::container::small_vector<VkDescriptorSetLayoutBinding, 4> texture_table_bindings;
@@ -337,6 +466,7 @@ private:
     u64 texture_table_version{};
     // Used only by the scheduler worker
     VkDescriptorSet texture_table_set{};
+    size_t texture_table_set_index{};
     u64 texture_table_set_version{};
     VkDescriptorSet texture_table_bound_set{};
 

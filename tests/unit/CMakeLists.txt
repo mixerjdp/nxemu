@@ -11,6 +11,20 @@ function(nxemu_unit_test name)
     endif()
 endfunction()
 
+add_executable(test_gpu_accuracy gpu_accuracy.cpp)
+target_include_directories(test_gpu_accuracy PRIVATE "${CMAKE_SOURCE_DIR}/src")
+nxemu_unit_test(test_gpu_accuracy LINUX)
+
+add_executable(test_lazy_page_tables memory_reclaim/lazy_page_tables.cpp)
+target_link_libraries(test_lazy_page_tables PRIVATE nxemu_test_support yuzu_common common)
+nxemu_unit_test(test_lazy_page_tables LINUX)
+
+add_executable(test_memory_reclaim memory_reclaim/reclaim.cpp
+    "${CMAKE_SOURCE_DIR}/src/nxemu-os/core/hle/kernel/k_page_heap.cpp")
+target_include_directories(test_memory_reclaim PRIVATE "${CMAKE_SOURCE_DIR}/src/nxemu-os")
+target_link_libraries(test_memory_reclaim PRIVATE nxemu_test_support yuzu_common common)
+nxemu_unit_test(test_memory_reclaim LINUX)
+
 add_executable(test_lot1_audio eden_lot1/audio.cpp)
 target_include_directories(test_lot1_audio PRIVATE "${CMAKE_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/src/nxemu-os" "${CMAKE_SOURCE_DIR}/external/boost"
@@ -59,6 +73,23 @@ if(ARCHITECTURE_x86_64)
     target_include_directories(test_dynarmic_regalloc PRIVATE "${CMAKE_SOURCE_DIR}/src/nxemu-cpu")
     target_link_libraries(test_dynarmic_regalloc PRIVATE common yuzu_common fmt merry::mcl Zydis)
     nxemu_unit_test(test_dynarmic_regalloc LINUX)
+
+    add_executable(test_dynarmic_ties_away dynarmic_ties_away/jit.cpp
+        $<TARGET_OBJECTS:nxemu-cpu>)
+    target_include_directories(test_dynarmic_ties_away PRIVATE "${CMAKE_SOURCE_DIR}/src/nxemu-cpu")
+    target_link_libraries(test_dynarmic_ties_away PRIVATE common yuzu_common fmt merry::mcl Zydis)
+    nxemu_unit_test(test_dynarmic_ties_away LINUX)
+endif()
+
+if(ARCHITECTURE_x86_64 OR ARCHITECTURE_arm64)
+    add_executable(test_dynarmic_side_exits dynarmic_side_exits/jit.cpp
+        $<TARGET_OBJECTS:nxemu-cpu>)
+    target_include_directories(test_dynarmic_side_exits PRIVATE "${CMAKE_SOURCE_DIR}/src/nxemu-cpu")
+    target_link_libraries(test_dynarmic_side_exits PRIVATE common yuzu_common fmt merry::mcl)
+    if(ARCHITECTURE_x86_64)
+        target_link_libraries(test_dynarmic_side_exits PRIVATE Zydis)
+    endif()
+    nxemu_unit_test(test_dynarmic_side_exits LINUX)
 endif()
 
 # Real Fermi2D, software blitter, GPU page tables and device-memory mappings.
@@ -161,6 +192,11 @@ target_compile_options(test_query_fences PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG> $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
 nxemu_unit_test(test_query_fences)
 
+add_executable(test_query_pending_results query_fences/pending_results.cpp)
+target_include_directories(test_query_pending_results PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_compile_features(test_query_pending_results PRIVATE cxx_std_20)
+nxemu_unit_test(test_query_pending_results LINUX)
+
 add_executable(test_startup_wait session_lifecycle/startup_wait.cpp)
 target_include_directories(test_startup_wait PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_compile_features(test_startup_wait PRIVATE cxx_std_20)
@@ -203,7 +239,12 @@ add_executable(test_loader_metadata loader_metadata/nacp.cpp
     "${CMAKE_SOURCE_DIR}/src/nxemu-loader/core/file_sys/vfs/vfs_vector.cpp")
 target_include_directories(test_loader_metadata PRIVATE "${CMAKE_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/src/nxemu-loader" "${CMAKE_SOURCE_DIR}/external/fmt/include")
-target_link_libraries(test_loader_metadata PRIVATE nxemu_test_support yuzu_common common fmt::fmt)
+# The NACP reader inflates compressed titles. On Apple, external/ finds the SDK zlib, and
+# that imported target is only visible in its own directory.
+if(NOT TARGET ZLIB::ZLIB)
+    find_package(ZLIB REQUIRED)
+endif()
+target_link_libraries(test_loader_metadata PRIVATE nxemu_test_support yuzu_common common fmt::fmt ZLIB::ZLIB)
 nxemu_unit_test(test_loader_metadata)
 
 # Patch sets (.nxpatch): in-place and cave sites, relocation of PC-relative cave words, whole-set rejection.
@@ -229,6 +270,34 @@ target_compile_options(test_code_mods PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG> $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
 target_link_libraries(test_code_mods PRIVATE nxemu_test_support yuzu_common common fmt::fmt)
 nxemu_unit_test(test_code_mods)
+
+# Bounded legacy Atmosphere text parser.
+add_executable(test_cheat_text_parser cheat_text_parser/cheat_text_parser.cpp)
+target_include_directories(test_cheat_text_parser PRIVATE "${CMAKE_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/src/nxemu-os")
+target_compile_features(test_cheat_text_parser PRIVATE cxx_std_20)
+target_compile_options(test_cheat_text_parser PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG> $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+nxemu_unit_test(test_cheat_text_parser LINUX)
+
+# Global runtime code journal (no emulator or game dependencies).
+add_executable(test_cheat_code_journal cheat_code_journal/cheat_code_journal.cpp)
+target_include_directories(test_cheat_code_journal PRIVATE "${CMAKE_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/src/nxemu-os")
+target_compile_features(test_cheat_code_journal PRIVATE cxx_std_20)
+target_compile_options(test_cheat_code_journal PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG> $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+nxemu_unit_test(test_cheat_code_journal LINUX)
+
+add_executable(test_cheat_vm cheat_vm/cheat_vm.cpp
+    "${CMAKE_SOURCE_DIR}/src/nxemu-os/core/memory/dmnt_cheat_vm.cpp")
+target_include_directories(test_cheat_vm PRIVATE "${CMAKE_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/src/nxemu-os")
+target_compile_features(test_cheat_vm PRIVATE cxx_std_20)
+target_compile_options(test_cheat_vm PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG> $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+target_link_libraries(test_cheat_vm PRIVATE nxemu_test_support yuzu_common common fmt::fmt)
+nxemu_unit_test(test_cheat_vm LINUX)
 
 # Loose ExeFS discovery and safe pruning of large extracted RomFS directories.
 add_executable(test_loose_romfs_paths loose_romfs_paths/paths.cpp)
@@ -284,6 +353,11 @@ if(NOT MSVC)
 endif()
 nxemu_unit_test(test_nce_written_ranges LINUX)
 
+add_executable(test_gpu_modified_ranges gpu_modified_ranges/ranges.cpp)
+target_include_directories(test_gpu_modified_ranges PRIVATE "${CMAKE_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/external/boost")
+nxemu_unit_test(test_gpu_modified_ranges LINUX)
+
 add_executable(test_nce_store_thunk nce_store_thunk/store_thunk.cpp)
 target_include_directories(test_nce_store_thunk PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_compile_options(test_nce_store_thunk PRIVATE
@@ -327,6 +401,27 @@ target_link_libraries(test_alpha_to_coverage_dither PRIVATE nxemu_test_support
     $<TARGET_FILE:shader_recompiler> $<TARGET_FILE:sirit> $<TARGET_FILE:fmt> $<TARGET_FILE:common>)
 nxemu_unit_test(test_alpha_to_coverage_dither)
 
+add_executable(test_fragment_color_rounding fragment_color_rounding/rounding.cpp)
+target_include_directories(test_fragment_color_rounding PRIVATE "${CMAKE_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/external/boost" "${CMAKE_SOURCE_DIR}/external/fmt/include"
+    "${CMAKE_SOURCE_DIR}/external/sirit/include"
+    "${CMAKE_SOURCE_DIR}/external/sirit/externals/SPIRV-Headers/include")
+add_dependencies(test_fragment_color_rounding shader_recompiler sirit fmt common)
+target_link_libraries(test_fragment_color_rounding PRIVATE nxemu_test_support
+    $<TARGET_FILE:shader_recompiler> $<TARGET_FILE:sirit> $<TARGET_FILE:fmt> $<TARGET_FILE:common>)
+nxemu_unit_test(test_fragment_color_rounding)
+
+# 8/16-bit storage buffer accesses for every device feature combination.
+add_executable(test_narrow_storage narrow_storage/narrow_storage.cpp)
+target_include_directories(test_narrow_storage PRIVATE "${CMAKE_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/external/boost" "${CMAKE_SOURCE_DIR}/external/fmt/include"
+    "${CMAKE_SOURCE_DIR}/external/sirit/include"
+    "${CMAKE_SOURCE_DIR}/external/sirit/externals/SPIRV-Headers/include")
+add_dependencies(test_narrow_storage shader_recompiler sirit fmt common)
+target_link_libraries(test_narrow_storage PRIVATE nxemu_test_support
+    $<TARGET_FILE:shader_recompiler> $<TARGET_FILE:sirit> $<TARGET_FILE:fmt> $<TARGET_FILE:common>)
+nxemu_unit_test(test_narrow_storage)
+
 # Compile unchanged conditional-rendering method bodies with fake GPU dependencies.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(_vertex_input_generated "${CMAKE_CURRENT_BINARY_DIR}/vertex_input")
@@ -356,6 +451,22 @@ if(NOT MSVC)
     target_link_options(test_vertex_input PRIVATE -fsanitize=address,undefined)
 endif()
 nxemu_unit_test(test_vertex_input)
+
+# GetSpan from nxemu-os/core/memory.cpp, extracted unchanged, against a page-by-page oracle.
+set(_memory_span_generated "${CMAKE_CURRENT_BINARY_DIR}/memory_span")
+add_custom_command(
+    OUTPUT "${_memory_span_generated}/free.inc" "${_memory_span_generated}/impl.inc"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/memory_span/extract.py"
+        "${CMAKE_SOURCE_DIR}" "${_memory_span_generated}"
+    DEPENDS memory_span/extract.py "${CMAKE_SOURCE_DIR}/src/nxemu-os/core/memory.cpp"
+    VERBATIM)
+add_executable(test_memory_span memory_span/memory_span.cpp
+    "${_memory_span_generated}/free.inc" "${_memory_span_generated}/impl.inc")
+target_include_directories(test_memory_span PRIVATE "${_memory_span_generated}"
+    "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/external/boost"
+    "${CMAKE_SOURCE_DIR}/external/fmt/include")
+target_link_libraries(test_memory_span PRIVATE nxemu_test_support yuzu_common common fmt)
+nxemu_unit_test(test_memory_span)
 set(_conditional_generated "${CMAKE_CURRENT_BINARY_DIR}/conditional_rendering")
 add_custom_command(
     OUTPUT "${_conditional_generated}/engine.inc" "${_conditional_generated}/runtime.inc"
@@ -382,6 +493,32 @@ foreach(_part engine runtime)
     nxemu_unit_test(test_conditional_${_part})
 endforeach()
 
+# NCE write fault coalescing: production write streams and BufferCache::WriteMemoryAhead
+# against a page model
+set(_nce_write_streams_generated "${CMAKE_CURRENT_BINARY_DIR}/nce_write_streams")
+add_custom_command(
+    OUTPUT "${_nce_write_streams_generated}/write_memory_ahead.inc"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/nce_write_streams/extract.py"
+        "${CMAKE_SOURCE_DIR}" "${_nce_write_streams_generated}"
+    DEPENDS nce_write_streams/extract.py
+        "${CMAKE_SOURCE_DIR}/src/yuzu_video_core/buffer_cache/buffer_cache.h"
+    VERBATIM)
+add_executable(test_nce_write_streams nce_write_streams/streams.cpp
+    "${_nce_write_streams_generated}/write_memory_ahead.inc")
+target_include_directories(test_nce_write_streams PRIVATE "${_nce_write_streams_generated}"
+    "${CMAKE_SOURCE_DIR}/src")
+if(NOT MSVC)
+    target_compile_options(test_nce_write_streams PRIVATE
+        -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(test_nce_write_streams PRIVATE -fsanitize=address,undefined)
+endif()
+nxemu_unit_test(test_nce_write_streams LINUX)
+
+add_executable(test_guest_page_protection guest_page_protection/protection.cpp)
+target_include_directories(test_guest_page_protection PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_compile_features(test_guest_page_protection PRIVATE cxx_std_20)
+nxemu_unit_test(test_guest_page_protection LINUX)
+
 option(NXEMU_BUILD_VTG_GPU_TESTS "Build the manual headless Vulkan test of indirect draws running as compute" OFF)
 if(NXEMU_BUILD_VTG_GPU_TESTS)
     add_executable(test_vtg_indirect_gpu vtg_indirect/vtg_indirect_gpu.cpp
@@ -405,20 +542,40 @@ target_link_libraries(test_strided_handles PRIVATE nxemu_test_support
     $<TARGET_FILE:shader_recompiler> $<TARGET_FILE:sirit> $<TARGET_FILE:fmt> $<TARGET_FILE:common>)
 nxemu_unit_test(test_strided_handles)
 
+# Built from source: linking shader_recompiler.lib defines fmt twice with the test stubs on MSVC.
+add_executable(test_texture_query_type texture_query_type/query_type.cpp
+    "${CMAKE_SOURCE_DIR}/src/yuzu_shader_recompiler/ir_opt/texture_pass.cpp")
+foreach(source attribute basic_block condition flow_test ir_emitter microinstruction opcodes patch program type value)
+    target_sources(test_texture_query_type PRIVATE
+        "${CMAKE_SOURCE_DIR}/src/yuzu_shader_recompiler/frontend/ir/${source}.cpp")
+endforeach()
+target_include_directories(test_texture_query_type PRIVATE "${CMAKE_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/external/boost" "${CMAKE_SOURCE_DIR}/external/fmt/include")
+target_compile_definitions(test_texture_query_type PRIVATE FMT_HEADER_ONLY)
+target_link_libraries(test_texture_query_type PRIVATE nxemu_test_support)
+nxemu_unit_test(test_texture_query_type LINUX)
+
 # Differential tests execute the production DMA and Maxwell register methods.
 set(_gpu_commands_generated "${CMAKE_CURRENT_BINARY_DIR}/gpu_commands")
 add_custom_command(
     OUTPUT "${_gpu_commands_generated}/engine.inc" "${_gpu_commands_generated}/dma.inc"
-        "${_gpu_commands_generated}/baseline.inc"
+        "${_gpu_commands_generated}/baseline.inc" "${_gpu_commands_generated}/stream.inc"
+        "${_gpu_commands_generated}/queue.inc" "${_gpu_commands_generated}/stop.inc"
+        "${_gpu_commands_generated}/writes.inc" "${_gpu_commands_generated}/probe.inc"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gpu_commands/extract.py"
         "${CMAKE_SOURCE_DIR}" "${_gpu_commands_generated}"
     DEPENDS gpu_commands/extract.py gpu_commands/baseline.inc
+        "${CMAKE_SOURCE_DIR}/src/yuzu_video_core/engines/maxwell_3d.h"
         "${CMAKE_SOURCE_DIR}/src/yuzu_video_core/engines/maxwell_3d.cpp"
         "${CMAKE_SOURCE_DIR}/src/yuzu_video_core/dma_pusher.cpp"
+        "${CMAKE_SOURCE_DIR}/src/yuzu_video_core/gpu_thread.h"
+        "${CMAKE_SOURCE_DIR}/src/yuzu_video_core/gpu_thread.cpp"
     VERBATIM)
-add_executable(test_gpu_commands gpu_commands/commands.cpp
+add_executable(test_gpu_commands gpu_commands/commands.cpp gpu_commands/queue_tests.cpp
     "${_gpu_commands_generated}/engine.inc" "${_gpu_commands_generated}/dma.inc"
-    "${_gpu_commands_generated}/baseline.inc")
+    "${_gpu_commands_generated}/baseline.inc" "${_gpu_commands_generated}/stream.inc"
+        "${_gpu_commands_generated}/queue.inc" "${_gpu_commands_generated}/stop.inc"
+        "${_gpu_commands_generated}/writes.inc")
 target_include_directories(test_gpu_commands PRIVATE "${_gpu_commands_generated}"
     "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/external/boost"
     "${CMAKE_SOURCE_DIR}/external/fmt/include")
@@ -430,10 +587,13 @@ if(NOT MSVC)
     target_link_options(test_gpu_commands PRIVATE -fsanitize=address,undefined)
 endif()
 nxemu_unit_test(test_gpu_commands)
+set_tests_properties(test_gpu_commands PROPERTIES TIMEOUT 30)
 
 set(_texture_hotpaths_generated "${CMAKE_CURRENT_BINARY_DIR}/texture_hotpaths")
 add_custom_command(
     OUTPUT "${_texture_hotpaths_generated}/regions.inc" "${_texture_hotpaths_generated}/pages.inc"
+        "${_texture_hotpaths_generated}/descriptors.inc"
+        "${_texture_hotpaths_generated}/descriptor_members.inc"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/texture_hotpaths/extract.py"
         "${CMAKE_SOURCE_DIR}" "${_texture_hotpaths_generated}"
     DEPENDS texture_hotpaths/extract.py
@@ -454,6 +614,19 @@ if(NOT MSVC)
 endif()
 nxemu_unit_test(test_texture_regions)
 
+add_executable(test_texture_descriptors texture_hotpaths/descriptors.cpp
+    "${_texture_hotpaths_generated}/descriptors.inc"
+    "${_texture_hotpaths_generated}/descriptor_members.inc")
+target_include_directories(test_texture_descriptors PRIVATE "${_texture_hotpaths_generated}"
+    "${CMAKE_SOURCE_DIR}/src")
+target_link_libraries(test_texture_descriptors PRIVATE nxemu_test_support)
+if(NOT MSVC)
+    target_compile_options(test_texture_descriptors PRIVATE
+        -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(test_texture_descriptors PRIVATE -fsanitize=address,undefined)
+endif()
+nxemu_unit_test(test_texture_descriptors)
+
 add_executable(test_mapping_continuity mapping_continuity/mapping.cpp)
 target_include_directories(test_mapping_continuity PRIVATE "${CMAKE_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/src/yuzu_video_core" "${CMAKE_SOURCE_DIR}/external/fmt/include"
@@ -464,6 +637,36 @@ target_link_libraries(test_mapping_continuity PRIVATE nxemu_test_support
     fmt bc_decoder stb_dxt)
 nxemu_unit_test(test_mapping_continuity)
 
+add_executable(test_gpu_modified_protection gpu_modified_ranges/protection.cpp)
+target_include_directories(test_gpu_modified_protection PRIVATE "${CMAKE_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/src/yuzu_video_core" "${CMAKE_SOURCE_DIR}/external/fmt/include"
+    "${CMAKE_SOURCE_DIR}/external/boost")
+add_dependencies(test_gpu_modified_protection video_core yuzu_common common)
+target_link_libraries(test_gpu_modified_protection PRIVATE nxemu_test_support
+    $<TARGET_FILE:video_core> $<TARGET_FILE:yuzu_common> $<TARGET_FILE:common>
+    fmt bc_decoder stb_dxt)
+nxemu_unit_test(test_gpu_modified_protection)
+
+add_executable(test_in_place_reads gpu_modified_ranges/in_place.cpp)
+target_include_directories(test_in_place_reads PRIVATE "${CMAKE_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/src/yuzu_video_core" "${CMAKE_SOURCE_DIR}/external/fmt/include"
+    "${CMAKE_SOURCE_DIR}/external/boost")
+add_dependencies(test_in_place_reads video_core yuzu_common common)
+target_link_libraries(test_in_place_reads PRIVATE nxemu_test_support
+    $<TARGET_FILE:video_core> $<TARGET_FILE:yuzu_common> $<TARGET_FILE:common>
+    fmt bc_decoder stb_dxt)
+nxemu_unit_test(test_in_place_reads)
+
+add_executable(test_constant_uploads constant_uploads/upload.cpp)
+target_include_directories(test_constant_uploads PRIVATE "${CMAKE_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/src/yuzu_video_core" "${CMAKE_SOURCE_DIR}/external/fmt/include"
+    "${CMAKE_SOURCE_DIR}/external/boost")
+add_dependencies(test_constant_uploads video_core yuzu_common common)
+target_link_libraries(test_constant_uploads PRIVATE nxemu_test_support
+    $<TARGET_FILE:video_core> $<TARGET_FILE:yuzu_common> $<TARGET_FILE:common>
+    fmt bc_decoder stb_dxt)
+nxemu_unit_test(test_constant_uploads)
+
 # Each test suite owns its build and CTest registration.
 file(GLOB unit_suites RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/*/CMakeLists.txt")
@@ -471,3 +674,12 @@ foreach(suite IN LISTS unit_suites)
     get_filename_component(suite_directory "${suite}" DIRECTORY)
     add_subdirectory("${suite_directory}")
 endforeach()
+
+# Link the real loader module on platforms where its C++ symbols are exported.
+if(UNIX)
+    add_executable(test_sparse_loader sparse_loader/sparse_loader.cpp)
+    target_include_directories(test_sparse_loader PRIVATE "${CMAKE_SOURCE_DIR}/src"
+        "${CMAKE_SOURCE_DIR}/src/nxemu-loader" "${CMAKE_SOURCE_DIR}/external/boost")
+    target_link_libraries(test_sparse_loader PRIVATE nxemu-loader fmt::fmt)
+    nxemu_unit_test(test_sparse_loader)
+endif()

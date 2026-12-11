@@ -37,6 +37,7 @@ __pycache__/
 /src/nxemu-video/version.h
 /src/nxemu-cpu/version.h
 /src/nxemu-os/version.h
+/src/nxemu-input/version.h
 /src/nxemu-loader/version.h
 /config/NxEmu.config
 /config/GameSettings/
@@ -57,3 +58,8 @@ src/android/app/*.iml
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Reports tools/jit_fuzz.py writes to the current folder
+jit-fuzz.txt
+jit-stress.txt
+jit-ir.txt

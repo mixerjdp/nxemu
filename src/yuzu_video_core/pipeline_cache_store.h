@@ -5,15 +5,21 @@
 #include <string>
 #include <vector>
 #include <set>
+#include <stdexcept>
 #include "yuzu_common/common_types.h"
 #include "yuzu_video_core/shared_shader_bytes.h"
 
 namespace VideoCommon::CacheStore {
 // The shader ABI of the Vulkan renderer's local store: the renderer writes it and profile export reads it.
 // Global-memory helper changes require a new one.
-inline constexpr u32 VulkanShaderAbi = 28;
+inline constexpr u32 VulkanShaderAbi = 31;
 // Local cache only: code, environments and pipeline combinations have separate identities.
 // All lengths are explicit little endian; shader ABI is independent of the storage revision.
+// Read throws it when the store was written by another storage revision or shader ABI.
+// This is expected after an update: the next append keeps the file as .old and starts a new store.
+struct OutdatedStore : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 struct Record {
     std::vector<SharedShaderBytes> environments;
     std::string key;
@@ -41,6 +47,11 @@ struct AppendSession {
 // Returns false if the record disappeared (for example after cache truncation).
 bool AssociateContext(const std::filesystem::path& path, u32 shader_abi,
                       const std::string& record_id, std::string_view context, bool generated = false);
+// Append a pipeline record sharing the verified environments of an existing record
+// under a new key, associating it with context. Returns false if source_record_id is absent.
+bool AliasRecord(const std::filesystem::path& path, u32 shader_abi,
+                 const std::string& source_record_id, std::string_view new_key,
+                 std::string_view context = {}, bool generated = false);
 // The records of a version: recorded ones, or with generated those of synthetic recipes.
 std::set<std::string> ReadContext(const std::filesystem::path& path, std::string_view context, bool generated = false);
 // While loading, never while playing: regroups the frames appended since the

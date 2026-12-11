@@ -46,6 +46,13 @@ void KeplerCompute::CallMethod(u32 method, u32 method_argument, bool) {
                         .exec_address = upload_state.ExecTargetAddress(),
                         .copy_size = upload_state.GetUploadSize(),
                         .was_dirty = upload_dirty};
+        // Only a launch reads and clears this list. A game that uploads through this engine
+        // without launching would grow it for the whole session (Lichii #1908: 768 MiB after
+        // ~90 minutes). A launch only uses the uploads since the previous one: keep the newest.
+        constexpr size_t MaxPendingUploads = 4096;
+        if (uploads.size() >= MaxPendingUploads) {
+            uploads.erase(uploads.begin(), uploads.begin() + MaxPendingUploads / 2);
+        }
         uploads.push_back(info);
         upload_state.ProcessExec(regs.exec_upload.linear != 0);
         break;
@@ -60,7 +67,7 @@ void KeplerCompute::CallMethod(u32 method, u32 method_argument, bool) {
     case KEPLER_COMPUTE_REG_INDEX(launch): {
         const GPUVAddr launch_desc_loc = regs.launch_desc_loc.Address();
 
-        for (auto& data : uploads) {
+        for (KeplerCompute::UploadInfo& data : uploads) {
             const GPUVAddr offset = data.exec_address - launch_desc_loc;
             if (offset / sizeof(u32) == LAUNCH_REG_INDEX(grid_dim_x)) {
                 const bool source_dirty =

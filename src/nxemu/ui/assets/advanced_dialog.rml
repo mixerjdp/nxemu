@@ -49,6 +49,9 @@
             <div class="advanced-note">A game is running: what is greyed out cannot change until it stops.</div>
           </div>
           <div class="settings-tabs debug-tabs">
+            <div id="tab-button-debug-accuracy" class="settings-tab" data-command="tab:debug-accuracy"><img src="images/target.png" />
+              <div>Accuracy and speed</div>
+            </div>
             <div id="tab-button-debug-graphics" class="settings-tab" data-command="tab:debug-graphics"><img src="images/docked.png" />
               <div>Graphics</div>
             </div>
@@ -57,6 +60,9 @@
             </div>
             <div id="tab-button-debug-applets" class="settings-tab" data-command="tab:debug-applets"><img src="images/view-grid.png" />
               <div>Applets</div>
+            </div>
+            <div id="tab-button-debug-overlay" class="settings-tab global-only" data-command="tab:debug-overlay"><img src="images/clock.png" />
+              <div>Performance overlay</div>
             </div>
             <div id="tab-button-debug-log" class="settings-tab global-only" data-command="tab:debug-log"><img src="images/log.png" />
               <div>Log</div>
@@ -67,25 +73,6 @@
           <div id="tab-graphics" class="tab-page">
             <div class="cards-page">
               <div class="cards-column">
-                <div class="card">
-                  <div class="card-title" data-upper=""><img src="images/picture.png" />
-                    <div>Picture</div>
-                  </div>
-                  <div class="row">
-                    <div class="row-texts">
-                      <div class="row-label">Anti-aliasing</div>
-                      <div class="row-text">Smooths jagged edges.</div>
-                    </div>
-                    <select id="antialiasing" />
-                  </div>
-                  <div class="row">
-                    <div class="row-texts">
-                      <div class="row-label">Anisotropic filtering</div>
-                      <div class="row-text">Keeps textures sharp seen at a slant.</div>
-                    </div>
-                    <select id="anisotropy" />
-                  </div>
-                </div>
                 <div class="card">
                   <div class="card-title" data-upper=""><img src="images/target.png" />
                     <div>Accuracy</div>
@@ -103,6 +90,29 @@
                       <div class="row-text">Even when the speed is not limited.</div>
                     </div>
                     <div id="video-framerate" class="switch" data-command="toggle:video-framerate">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                </div>
+                <div class="card">
+                  <div class="card-title" data-upper=""><img src="images/bolt.png" />
+                    <div>Performance</div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Keep the graphics device busy</div>
+                      <div class="row-text">So that it does not slow its clock. Uses more power.</div>
+                    </div>
+                    <div id="max-clocks" class="switch" data-command="toggle:max-clocks">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Fast GPU time</div>
+                      <div class="row-text">Most games then draw their highest resolution.</div>
+                    </div>
+                    <div id="fast-gpu-time" class="switch" data-command="toggle:fast-gpu-time" title="Games that lower their resolution when the chip is slow are told it is fast.">
                       <div class="switch-knob" />
                     </div>
                   </div>
@@ -134,17 +144,17 @@
                     </div>
                     <select id="vram" />
                   </div>
+                  <div id="graphics-api-row" class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Graphics API</div>
+                      <div class="row-text">Takes effect at the next game start.</div>
+                    </div>
+                    <select id="graphics-api" />
+                  </div>
                 </div>
                 <div class="card">
                   <div class="card-title" data-upper=""><img src="images/layers.png" />
                     <div>Shaders</div>
-                  </div>
-                  <div class="row">
-                    <div class="row-texts">
-                      <div class="row-label">Shader warmup mode</div>
-                      <div class="row-text">Prepare the first shaders before starting, then the rest in the background. Applies on the next game start.</div>
-                    </div>
-                    <select id="nxshader-mode" />
                   </div>
                   <div class="row">
                     <div class="row-texts">
@@ -166,33 +176,10 @@
                   </div>
                   <div class="row">
                     <div class="row-texts">
-                      <div class="row-label">Build shaders in the background</div>
-                      <div class="row-text">Less stutter; things can show late. A hack.</div>
+                      <div class="row-label">Async shader compilation</div>
+                      <div class="row-text">Compiles shaders in the background to reduce stutter; some objects may pop in late.</div>
                     </div>
                     <div id="async-shaders" class="switch" data-command="toggle:async-shaders">
-                      <div class="switch-knob" />
-                    </div>
-                  </div>
-                </div>
-                <div class="card">
-                  <div class="card-title" data-upper=""><img src="images/bolt.png" />
-                    <div>Performance</div>
-                  </div>
-                  <div class="row">
-                    <div class="row-texts">
-                      <div class="row-label">Keep the graphics device busy</div>
-                      <div class="row-text">So that it does not slow its clock. Uses more power.</div>
-                    </div>
-                    <div id="max-clocks" class="switch" data-command="toggle:max-clocks">
-                      <div class="switch-knob" />
-                    </div>
-                  </div>
-                  <div class="row">
-                    <div class="row-texts">
-                      <div class="row-label">Fast GPU time</div>
-                      <div class="row-text">Most games then draw their highest resolution.</div>
-                    </div>
-                    <div id="fast-gpu-time" class="switch" data-command="toggle:fast-gpu-time" title="Games that lower their resolution when the chip is slow are told it is fast.">
                       <div class="switch-knob" />
                     </div>
                   </div>
@@ -233,6 +220,15 @@
                       <div class="switch-knob" />
                     </div>
                   </div>
+                  <div class="row global-only">
+                    <div class="row-texts">
+                      <div class="row-label">Airplane mode</div>
+                      <div class="row-text">Off: games and applets can use the internet.</div>
+                    </div>
+                    <div id="airplane-mode" class="switch" data-command="toggle:airplane-mode">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
                 </div>
               </div>
               <div class="cards-column">
@@ -246,13 +242,6 @@
                       <div class="row-text">Where the sound of games is played.</div>
                     </div>
                     <select id="audio-device" />
-                  </div>
-                  <div class="row">
-                    <div class="row-texts">
-                      <div class="row-label">Output mode</div>
-                      <div class="row-text">Surround needs speakers that play it.</div>
-                    </div>
-                    <select id="audio-mode" />
                   </div>
                   <div class="row global-only">
                     <div class="row-texts">
@@ -288,6 +277,15 @@
                       <div class="row-text">Every change is sent: some controllers lag.</div>
                     </div>
                     <div id="accurate-vibration" class="switch" data-command="toggle:accurate-vibration">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Direct keyboard access</div>
+                      <div class="row-text">Games and mods that read a keyboard see your keys.</div>
+                    </div>
+                    <div id="direct-keyboard" class="switch" data-command="toggle:direct-keyboard">
                       <div class="switch-knob" />
                     </div>
                   </div>
@@ -353,25 +351,6 @@
             <div class="cards-page">
               <div class="cards-column">
                 <div class="card">
-                  <div class="card-title" data-upper=""><img src="images/layers.png" />
-                    <div>NXShader</div>
-                  </div>
-                  <div class="row">
-                    <div class="row-texts">
-                      <div class="row-label">Minimum initial pipelines</div>
-                      <div class="row-text">Default: 512. Both minimums must be reached unless every pipeline is ready.</div>
-                    </div>
-                    <select id="nxshader-minimum" />
-                  </div>
-                  <div class="row">
-                    <div class="row-texts">
-                      <div class="row-label">Minimum initial time (seconds)</div>
-                      <div class="row-text">Default: 60. Continue preparing shaders for this long, then compile the remainder in the background.</div>
-                    </div>
-                    <select id="nxshader-seconds" />
-                  </div>
-                </div>
-                <div class="card">
                   <div class="card-title" data-upper=""><img src="images/view-grid.png" />
                     <div>Textures and video</div>
                   </div>
@@ -393,56 +372,6 @@
                   </div>
                 </div>
               </div>
-              <div class="cards-column">
-                <div class="card">
-                  <div class="card-title" data-upper=""><img src="images/docked.png" />
-                    <div>Rendering</div>
-                  </div>
-                  <div class="row">
-                    <div class="row-texts">
-                      <div class="row-label">Memory reads</div>
-                      <div class="row-text">How carefully the chip reads what games write.</div>
-                    </div>
-                    <select id="dma" />
-                  </div>
-                  <div class="row">
-                    <div class="row-texts">
-                      <div class="row-label">Command synchronization</div>
-                      <div class="row-text">Keeps the order games give their commands in.</div>
-                    </div>
-                    <div id="gpu-sync" class="switch" data-command="toggle:gpu-sync" title="Slower, and steadier. Off, some games show faults, hang or crash.">
-                      <div class="switch-knob" />
-                    </div>
-                  </div>
-                  <div class="row">
-                    <div class="row-texts">
-                      <div class="row-label">Fast readback</div>
-                      <div class="row-text">Lets games read what the chip drew without waiting for it.</div>
-                    </div>
-                    <div id="fast-readback" class="switch" data-command="toggle:fast-readback" title="Needs High or Extreme accuracy. Much faster in some games, keeping High drawing. What games read can be a frame late.">
-                      <div class="switch-knob" />
-                    </div>
-                  </div>
-                  <div class="row">
-                    <div class="row-texts">
-                      <div class="row-label">Reactive flushing</div>
-                      <div class="row-text">Brings memory up to date when it is read.</div>
-                    </div>
-                    <div id="reactive-flushing" class="switch" data-command="toggle:reactive-flushing" title="More exact than guessing ahead when it will be read.">
-                      <div class="switch-knob" />
-                    </div>
-                  </div>
-                  <div class="row">
-                    <div class="row-texts">
-                      <div class="row-label">Barrier feedback loops</div>
-                      <div class="row-text">Draws transparent things right in some games.</div>
-                    </div>
-                    <div id="feedback-loops" class="switch" data-command="toggle:feedback-loops">
-                      <div class="switch-knob" />
-                    </div>
-                  </div>
-                </div>
-              </div>
             </div>
           </div>
           <div id="tab-debug-system" class="tab-page">
@@ -458,13 +387,6 @@
                       <div class="row-text">How the game's code is run.</div>
                     </div>
                     <select id="cpu-backend" />
-                  </div>
-                  <div class="row">
-                    <div class="row-texts">
-                      <div class="row-label">Processor accuracy</div>
-                      <div class="row-text">For the engine that translates the code.</div>
-                    </div>
-                    <select id="cpu-accuracy" />
                   </div>
                 </div>
               </div>
@@ -506,6 +428,244 @@
                       <div class="row-text">Keeps the processor and the system's answers in order.</div>
                     </div>
                     <div id="cpu-hle" class="switch" data-command="toggle:cpu-hle" title="Needs multicore.">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="tab-debug-accuracy" class="tab-page">
+            <div class="cards-page">
+              <div class="cards-column">
+                <div class="card">
+                  <div class="card-title" data-upper=""><img src="images/target.png" />
+                    <div>Accuracy</div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Accuracy level</div>
+                      <div class="row-text">On Custom, choose each behavior below; the other levels show what they turn on.</div>
+                    </div>
+                    <select id="debug-accuracy" />
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Check GPU-modified textures</div>
+                      <div class="row-text">Asks the texture cache before reading memory the chip may have drawn to.</div>
+                    </div>
+                    <div id="custom-check-modified-textures" class="switch" data-command="toggle:custom-check-modified-textures">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Wait for asynchronous flushes</div>
+                      <div class="row-text">Waits until the chip has written back the memory a game asks for.</div>
+                    </div>
+                    <div id="custom-wait-for-async-flush" class="switch" data-command="toggle:custom-wait-for-async-flush">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Precise occlusion queries</div>
+                      <div class="row-text">Counts the samples drawn instead of only whether any were.</div>
+                    </div>
+                    <div id="custom-precise-occlusion-queries" class="switch" data-command="toggle:custom-precise-occlusion-queries">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Accurate conditional rendering</div>
+                      <div class="row-text">Waits for the result a conditional draw depends on.</div>
+                    </div>
+                    <div id="custom-accurate-conditional-rendering" class="switch" data-command="toggle:custom-accurate-conditional-rendering">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Resume query counters</div>
+                      <div class="row-text">Keeps counting queries across command buffers.</div>
+                    </div>
+                    <div id="custom-resume-query-counters" class="switch" data-command="toggle:custom-resume-query-counters">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Use calculated index bounds</div>
+                      <div class="row-text">Works out which vertices an indexed draw uses.</div>
+                    </div>
+                    <div id="custom-use-calculated-index-bounds" class="switch" data-command="toggle:custom-use-calculated-index-bounds">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Safe memory reads</div>
+                      <div class="row-text">Brings memory up to date before the chip reads commands from it.</div>
+                    </div>
+                    <div id="custom-safe-dma-reads" class="switch" data-command="toggle:custom-safe-dma-reads">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Exact readback</div>
+                      <div class="row-text">Games read what the chip drew only once it is done. Off is faster, but can be a frame late.</div>
+                    </div>
+                    <div id="custom-exact-readback" class="switch" data-command="toggle:custom-exact-readback">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Fences wait for GPU thread</div>
+                      <div class="row-text">Games see their work as done only once the GPU thread reaches it. Off is faster, but a game can read results or reuse memory too soon.</div>
+                    </div>
+                    <div id="custom-fences-wait-for-gpu-thread" class="switch" data-command="toggle:custom-fences-wait-for-gpu-thread">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Patches wait for GPU fences</div>
+                      <div class="row-text">Game patches that wait for GPU work see it as done only once its fence signals, after any readback it needs. Off is faster, but a patch can read results too soon.</div>
+                    </div>
+                    <div id="custom-patches-wait-for-gpu-fences" class="switch" data-command="toggle:custom-patches-wait-for-gpu-fences">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Memory reads</div>
+                      <div class="row-text">How carefully the chip reads what games write.</div>
+                    </div>
+                    <select id="dma" />
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Processor accuracy</div>
+                      <div class="row-text">For the engine that translates the code.</div>
+                    </div>
+                    <select id="cpu-accuracy" />
+                  </div>
+                </div>
+              </div>
+              <div class="cards-column">
+                <div class="card">
+                  <div class="card-title" data-upper=""><img src="images/bolt.png" />
+                    <div>Speed hacks</div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-text">On, these settings can gain FPS, but can cause halos or corruption in some games. Turn one off in the settings of a game that shows it; some games have it off already.</div>
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Readbacks in the background</div>
+                      <div class="row-text">Can gain FPS, but can cause halos or corruption in some games.</div>
+                    </div>
+                    <div id="background-readbacks" class="switch" data-command="toggle:background-readbacks" title="Needs Vulkan and reactive flushing. Off is exact: games wait for the GPU copies they will read. On, they go on while the GPU copies; some games read too early and see an old value. Query results stay protected either way.">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Skip pending readback waits</div>
+                      <div class="row-text">Can gain FPS when games read GPU buffers every frame, but may read 1-frame-old data.</div>
+                    </div>
+                    <div id="skip-readback-wait" class="switch" data-command="toggle:skip-readback-wait" title="Needs Vulkan, reactive flushing, and background readbacks on x64. On, skips CPU read-fault waits on pending buffer and image downloads without delaying fences, while keeping store ordering, query results, and exact GPU readback synchronized.">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Fast shader math</div>
+                      <div class="row-text">Allows faster floating-point math in Vulkan fragment and compute shaders.</div>
+                    </div>
+                    <div id="fast-shader-math" class="switch" data-command="toggle:fast-shader-math" title="Needs Vulkan. On, relaxes strict IEEE float controls and allows FMA contraction in fragment and compute shaders while keeping vertex depth invariant. Can speed up mobile, integrated, and Apple GPUs. Takes effect when a game starts.">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Skip occlusion waits</div>
+                      <div class="row-text">Draws instead of waiting for the GPU's occlusion result. Can draw hidden objects.</div>
+                    </div>
+                    <div id="skip-conditional-render-wait" class="switch" data-command="toggle:skip-conditional-render-wait" title="Needs Vulkan. Only matters on GPUs without conditional rendering, such as Adreno and Apple GPUs: a conditional draw whose result the GPU has not written yet is drawn instead of stalling the frame. Takes effect when a game starts.">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Untracked shader writes</div>
+                      <div class="row-text">Skips reading back buffers a shader only might write.</div>
+                    </div>
+                    <div id="untracked-writes" class="switch" data-command="toggle:untracked-writes" title="Fixes games that fill such buffers while the chip uses them. A game that reads one back can see an old value. Takes effect when a game starts.">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Skip feedback loop barriers</div>
+                      <div class="row-text">Can gain FPS on mobile and Apple GPUs, but can break transparent effects in some games.</div>
+                    </div>
+                    <div id="feedback-loops" class="switch" data-command="toggle:feedback-loops" title="Off by default for accurate blending. On skips self-dependency barriers that can stall tiled GPUs. Takes effect when a game starts.">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Native Zstd decompression</div>
+                      <div class="row-text">Decodes Zstd game data on the host CPU instead of emulating it.</div>
+                    </div>
+                    <div id="native-zstd" class="switch" data-command="toggle:native-zstd" title="Applies to JIT emulation when a game starts. Faster loading and fewer streaming stutters; falls back to the game's decoder on errors.">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                </div>
+                <div class="card">
+                  <div class="card-title" data-upper=""><img src="images/bolt.png" />
+                    <div>Synchronization</div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Command synchronization</div>
+                      <div class="row-text">Keeps the order games give their commands in.</div>
+                    </div>
+                    <div id="gpu-sync" class="switch" data-command="toggle:gpu-sync" title="Slower, and steadier. Off, some games show faults, hang or crash.">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Split GPU thread</div>
+                      <div class="row-text">Reads the game commands on one thread and draws on another.</div>
+                    </div>
+                    <div id="split-gpu-thread" class="switch" data-command="toggle:split-gpu-thread" title="Faster. Off, one thread does both, as older versions did. Takes effect when a game starts.">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Strict compute ordering</div>
+                      <div class="row-text">Waits for every compute shader before reading the next commands.</div>
+                    </div>
+                    <div id="strict-compute" class="switch" data-command="toggle:strict-compute" title="Slower. Off, NXEmu waits only for the shaders that may write the commands, and turns this on by itself when a game needs it.">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Reactive flushing</div>
+                      <div class="row-text">Brings memory up to date when it is read.</div>
+                    </div>
+                    <div id="reactive-flushing" class="switch" data-command="toggle:reactive-flushing" title="More exact than guessing ahead when it will be read.">
                       <div class="switch-knob" />
                     </div>
                   </div>
@@ -617,6 +777,159 @@
                       <div class="row-label">My page</div>
                     </div>
                     <select id="applet-my-page" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="tab-debug-overlay" class="tab-page">
+            <div class="cards-page">
+              <div class="cards-column">
+                <div class="card">
+                  <div class="card-title" data-upper=""><img src="images/clock.png" />
+                    <div>Performance overlay</div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Frame time</div>
+                    </div>
+                    <div id="perf-frame-time" class="switch" data-command="toggle:perf-frame-time">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Longest frame</div>
+                    </div>
+                    <div id="perf-longest" class="switch" data-command="toggle:perf-longest">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Emulation speed</div>
+                    </div>
+                    <div id="perf-speed" class="switch" data-command="toggle:perf-speed">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">History</div>
+                    </div>
+                    <div id="perf-history" class="switch" data-command="toggle:perf-history">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Lowest, average and highest</div>
+                    </div>
+                    <div id="perf-range" class="switch" data-command="toggle:perf-range">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Frame time history</div>
+                    </div>
+                    <div id="perf-frame-graph" class="switch" data-command="toggle:perf-frame-graph">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">1% and 0.1% lows</div>
+                    </div>
+                    <div id="perf-lows" class="switch" data-command="toggle:perf-lows">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">GPU time per frame</div>
+                    </div>
+                    <div id="perf-gpu-time" class="switch" data-command="toggle:perf-gpu-time">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="cards-column">
+                <div class="card">
+                  <div class="card-title" data-upper=""><img src="images/chip.png" />
+                    <div>Computer</div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Processor use</div>
+                    </div>
+                    <div id="perf-processor" class="switch" data-command="toggle:perf-processor">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Memory use</div>
+                    </div>
+                    <div id="perf-memory" class="switch" data-command="toggle:perf-memory">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Graphics card use</div>
+                    </div>
+                    <div id="perf-graphics" class="switch" data-command="toggle:perf-graphics">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">System use</div>
+                    </div>
+                    <div id="perf-system" class="switch" data-command="toggle:perf-system">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Hardware names</div>
+                    </div>
+                    <div id="perf-hardware" class="switch" data-command="toggle:perf-hardware">
+                      <div class="switch-knob" />
+                    </div>
+                  </div>
+                </div>
+                <div class="card">
+                  <div class="card-title" data-upper=""><img src="images/sliders.png" />
+                    <div>Display</div>
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Layout</div>
+                      <div class="row-text">Compact uses the original performance bar</div>
+                    </div>
+                    <select id="perf-style" />
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Size</div>
+                    </div>
+                    <select id="perf-size" />
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">Measures per second</div>
+                    </div>
+                    <select id="perf-rate" />
+                  </div>
+                  <div class="row">
+                    <div class="row-texts">
+                      <div class="row-label">History length</div>
+                      <div class="row-text">How many measures the history shows</div>
+                    </div>
+                    <select id="perf-length" />
                   </div>
                 </div>
               </div>

@@ -12,7 +12,6 @@
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
-#include "frontend/graphics_context.h"
 #include "yuzu_common/logging/log.h"
 #include "yuzu_common/polyfill_ranges.h"
 #include "yuzu_common/scope_exit.h"
@@ -112,10 +111,9 @@ Device CreateDevice(const vk::Instance & instance, const vk::InstanceDispatch & 
 
 RendererVulkan::RendererVulkan(Core::Frontend::EmuWindow & emu_window,
                                Tegra::MaxwellDeviceMemoryManager & device_memory_, Tegra::GPU & gpu_,
-                               std::unique_ptr<Core::Frontend::GraphicsContext> context_,
                                Display & display_)
 try :
-    RendererBase(emu_window, std::move(context_)),
+    RendererBase(emu_window),
     device_memory(device_memory_), gpu(gpu_), display(display_), device(display.GetDevice()),
     memory_allocator(display.GetAllocator()), swapchain(display.GetSwapchain()), state_tracker(),
     scheduler(device, state_tracker),
@@ -218,8 +216,8 @@ bool RendererVulkan::HoldIncompleteFrame()
     constexpr std::chrono::milliseconds scene_change_window{1000};
     constexpr std::chrono::milliseconds max_hold{1500};
     constexpr u32 incomplete_percent = 10;
-    const auto draws = rasterizer.TakeFrameDraws();
-    const auto now = std::chrono::steady_clock::now();
+    const RasterizerVulkan::FrameDraws draws = rasterizer.TakeFrameDraws();
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
     if (draws.new_render_targets)
     {
         last_new_render_target = now;
@@ -550,7 +548,6 @@ void RendererVulkan::CreateWatermarkPipeline()
         .sampleShadingEnable = VK_FALSE,
     };
 
-    // Enable alpha blending like OpenGL version
     VkPipelineColorBlendAttachmentState color_blend_attachment{
         .blendEnable = VK_TRUE,
         .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
@@ -655,7 +652,7 @@ void RendererVulkan::Report() const
 
     const std::string extensions = BuildCommaSeparatedExtensions(device.GetAvailableExtensions());
 
-    const auto available_vram = static_cast<f64>(device.GetDeviceLocalMemory()) / f64{1_GiB};
+    const f64 available_vram = static_cast<f64>(device.GetDeviceLocalMemory()) / f64{1_GiB};
 
     LOG_INFO(Render_Vulkan, "Driver: {}", driver_name);
     LOG_INFO(Render_Vulkan, "Device: {}", model_name);
@@ -665,7 +662,7 @@ void RendererVulkan::Report() const
 
 vk::Buffer RendererVulkan::RenderToBuffer(std::span<const Tegra::FramebufferConfig> framebuffers, const Layout::FramebufferLayout & layout, VkFormat format, VkDeviceSize buffer_size)
 {
-    auto frame = [&]() {
+    Frame frame = [&]() {
         Frame f{};
         f.image = CreateWrappedImage(memory_allocator, VkExtent2D{layout.width, layout.height}, format);
         f.image_view = CreateWrappedImageView(device, f.image, format);
@@ -673,7 +670,7 @@ vk::Buffer RendererVulkan::RenderToBuffer(std::span<const Tegra::FramebufferConf
         return f;
     }();
 
-    auto dst_buffer = CreateWrappedBuffer(memory_allocator, buffer_size, MemoryUsage::Download);
+    vk::Buffer dst_buffer = CreateWrappedBuffer(memory_allocator, buffer_size, MemoryUsage::Download);
     blit_capture.DrawToFrame(rasterizer, &frame, framebuffers, layout, 1, format);
 
     scheduler.RequestOutsideRenderPassOperationContext();
@@ -696,8 +693,8 @@ void RendererVulkan::RenderScreenshot(std::span<const Tegra::FramebufferConfig> 
         return;
     }
 
-    const auto & layout{renderer_settings.screenshot_framebuffer_layout};
-    const auto dst_buffer = RenderToBuffer(framebuffers, layout, VK_FORMAT_B8G8R8A8_UNORM, layout.width * layout.height * 4);
+    const Layout::FramebufferLayout & layout{renderer_settings.screenshot_framebuffer_layout};
+    const vk::Buffer dst_buffer = RenderToBuffer(framebuffers, layout, VK_FORMAT_B8G8R8A8_UNORM, layout.width * layout.height * 4);
 
     std::memcpy(renderer_settings.screenshot_bits, dst_buffer.Mapped().data(), dst_buffer.Mapped().size());
     renderer_settings.screenshot_complete_callback(false);
@@ -715,7 +712,7 @@ std::vector<u8> RendererVulkan::GetAppletCaptureBuffer()
         return out;
     }
 
-    const auto dst_buffer = CreateWrappedBuffer(memory_allocator, VideoCore::Capture::TiledSize, MemoryUsage::Download);
+    const vk::Buffer dst_buffer = CreateWrappedBuffer(memory_allocator, VideoCore::Capture::TiledSize, MemoryUsage::Download);
 
     scheduler.RequestOutsideRenderPassOperationContext();
     scheduler.Record([&](vk::CommandBuffer cmdbuf) {

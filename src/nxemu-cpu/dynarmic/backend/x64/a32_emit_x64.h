@@ -6,6 +6,7 @@
 #pragma once
 
 #include <array>
+#include <map>
 #include <optional>
 #include <set>
 #include <tuple>
@@ -14,7 +15,9 @@
 
 #include "dynarmic/backend/block_range_information.h"
 #include "dynarmic/backend/x64/a32_jitstate.h"
+#include "dynarmic/backend/x64/devirtualize.h"
 #include "dynarmic/backend/x64/emit_x64.h"
+#include "dynarmic/backend/x64/fastmem_patch_table.h"
 #include "dynarmic/frontend/A32/a32_location_descriptor.h"
 #include "dynarmic/interface/A32/a32.h"
 #include "dynarmic/interface/A32/config.h"
@@ -55,6 +58,12 @@ public:
     void InvalidateCacheRanges(const boost::icl::interval_set<u32>& ranges);
 
 protected:
+    /// A user callback for the shared memory emitters. The A32 JIT keeps the object in the code.
+    template<auto mfp>
+    ArgCallback CoreCallback() const {
+        return Devirtualize<mfp>(conf.callbacks);
+    }
+
     const A32::UserConfig conf;
     A32::Jit* jit_interface;
     BlockRangeInformation<u32> block_ranges;
@@ -75,6 +84,9 @@ protected:
     void (*memory_write_128)() = nullptr;  // Dummy
 
     std::map<std::tuple<bool, size_t, int, int>, void (*)()> read_fallbacks;
+    // Vector loads into XMM are A64 only. The map is never filled; EmitMemoryRead names it
+    std::map<std::tuple<bool, size_t, int, int>, void (*)()> read_fallbacks_xmm;
+    static constexpr bool has_xmm_read_fallbacks = false;
     std::map<std::tuple<bool, size_t, int, int>, void (*)()> write_fallbacks;
     std::map<std::tuple<bool, size_t, int, int>, void (*)()> exclusive_write_fallbacks;
     void GenFastmemFallbacks();
@@ -104,7 +116,7 @@ protected:
         DoNotFastmemMarker marker;
         bool recompile;
     };
-    tsl::robin_map<u64, FastmemPatchInfo> fastmem_patch_info;
+    FastmemPatchTable<FastmemPatchInfo, DoNotFastmemMarker> fastmem_patch_info;
     std::set<DoNotFastmemMarker> do_not_fastmem;
     std::optional<DoNotFastmemMarker> ShouldFastmem(A32EmitContext& ctx, IR::Inst* inst) const;
     FakeCall FastmemCallback(u64 rip);

@@ -6,6 +6,7 @@
 #include <vector>
 #include <queue>
 
+#include "yuzu_common/logging/log.h"
 #include "yuzu_common/settings.h"
 #include "nxemu-video/video_settings.h"
 #include "yuzu_shader_recompiler/exception.h"
@@ -22,7 +23,7 @@ namespace Shader::Maxwell {
 namespace {
 IR::BlockList GenerateBlocks(const IR::AbstractSyntaxList& syntax_list) {
     size_t num_syntax_blocks{};
-    for (const auto& node : syntax_list) {
+    for (const IR::AbstractSyntaxNode& node : syntax_list) {
         if (node.type == IR::AbstractSyntaxNode::Type::Block) {
             ++num_syntax_blocks;
         }
@@ -30,7 +31,7 @@ IR::BlockList GenerateBlocks(const IR::AbstractSyntaxList& syntax_list) {
     IR::BlockList blocks;
     blocks.reserve(num_syntax_blocks);
     u32 order_index{};
-    for (const auto& node : syntax_list) {
+    for (const IR::AbstractSyntaxNode& node : syntax_list) {
         if (node.type == IR::AbstractSyntaxNode::Type::Block) {
             blocks.push_back(node.data.block);
             blocks.back()->SetOrder(order_index++);
@@ -45,8 +46,8 @@ void RemoveUnreachableBlocks(IR::Program& program) {
     if (program.blocks.size() == program.post_order_blocks.size()) {
         return;
     }
-    const auto begin{program.blocks.begin() + 1};
-    const auto end{program.blocks.end()};
+    const IR::BlockList::iterator begin{program.blocks.begin() + 1};
+    const IR::BlockList::iterator end{program.blocks.end()};
     const auto pred{[](IR::Block* block) { return block->ImmPredecessors().empty(); }};
     program.blocks.erase(std::remove_if(begin, end, pred), end);
 }
@@ -89,14 +90,14 @@ void AddNVNStorageBuffers(IR::Program& program) {
     if (!program.info.uses_global_memory) {
         return;
     }
-    auto& info{program.info};
-    auto& descs{info.storage_buffers_descriptors};
-    for (auto& desc : descs) {
+    Info& info{program.info};
+    boost::container::static_vector<StorageBufferDescriptor, Info::MAX_SSBOS>& descs{info.storage_buffers_descriptors};
+    for (StorageBufferDescriptor& desc : descs) {
         // Runtime global reads may select any tracked buffer, including one outside
         // the NVN table. Helpers also read its byte size at offset +8. Marking every
         // buffer as written would make the GPU download buffers it only reads, over
         // newer CPU writes.
-        auto& used_size = info.constant_buffer_used_sizes[desc.cbuf_index];
+        u32& used_size = info.constant_buffer_used_sizes[desc.cbuf_index];
         used_size = std::max(used_size, desc.cbuf_offset + 12);
     }
     for (size_t nvn_index = 0; nvn_index < info.nvn_buffer_used.size(); ++nvn_index) {
@@ -104,11 +105,14 @@ void AddNVNStorageBuffers(IR::Program& program) {
             continue;
         }
         const u32 offset{NvnStorageBufferOffset(info, nvn_index)};
-        const auto it{std::ranges::find_if(descs, [offset](const StorageBufferDescriptor& desc) {
+        const boost::container::static_vector<StorageBufferDescriptor, Info::MAX_SSBOS>::iterator it{std::ranges::find_if(descs, [offset](const StorageBufferDescriptor& desc) {
             return desc.cbuf_index == Info::NVN_STORAGE_BUFFER_CBUF_INDEX &&
                    desc.cbuf_offset == offset;
         })};
         if (it != descs.end()) {
+            if (!it->is_written) {
+                it->untracked_writes_only = info.stores_global_memory;
+            }
             it->is_written |= info.stores_global_memory;
             continue;
         }
@@ -117,7 +121,49 @@ void AddNVNStorageBuffers(IR::Program& program) {
             .cbuf_offset = offset,
             .count = 1,
             .is_written = info.stores_global_memory,
+            .untracked_writes_only = info.stores_global_memory,
         });
+    }
+}
+
+// The pointer windows are the last storage buffers, so dropping them moves no other binding
+void AppendPointerWindows(Info& info, bool is_written) {
+    boost::container::static_vector<StorageBufferDescriptor, Info::MAX_SSBOS>& descs{
+        info.storage_buffers_descriptors};
+    if (descs.size() + NUM_POINTER_WINDOWS > Info::MAX_SSBOS) {
+        LOG_WARNING(Shader, "No storage buffer bindings left for pointer windows");
+        info.uses_pointer_windows = false;
+        info.pointer_table_descriptors.clear();
+        return;
+    }
+    for (u32 window = 0; window < NUM_POINTER_WINDOWS; ++window) {
+        descs.push_back({
+            .cbuf_index = 0,
+            .cbuf_offset = window,
+            .count = 1,
+            .is_written = is_written,
+            .untracked_writes_only = is_written,
+            .is_pointer_window = true,
+        });
+    }
+}
+
+/// Removes the pointer windows and returns whether one was written
+bool RemovePointerWindows(Info& info) {
+    boost::container::static_vector<StorageBufferDescriptor, Info::MAX_SSBOS>& descs{
+        info.storage_buffers_descriptors};
+    const boost::container::static_vector<StorageBufferDescriptor, Info::MAX_SSBOS>::iterator
+        windows{std::ranges::find_if(descs, &StorageBufferDescriptor::is_pointer_window)};
+    const bool is_written{std::any_of(windows, descs.end(), [](const auto& desc) {
+        return desc.is_written;
+    })};
+    descs.erase(windows, descs.end());
+    return is_written;
+}
+
+void AddPointerWindowStorageBuffers(IR::Program& program) {
+    if (program.info.uses_pointer_windows) {
+        AppendPointerWindows(program.info, program.info.stores_global_memory);
     }
 }
 
@@ -147,7 +193,7 @@ std::map<IR::Attribute, IR::Attribute> GenerateLegacyToGenericMappings(
         }
     };
     for (size_t index = 0; index < 4; ++index) {
-        auto attr = IR::Attribute::ColorFrontDiffuseR + index * 4;
+        IR::Attribute attr = IR::Attribute::ColorFrontDiffuseR + index * 4;
         if (state.AnyComponent(attr)) {
             update_mapping(attr, 4);
         }
@@ -156,7 +202,7 @@ std::map<IR::Attribute, IR::Attribute> GenerateLegacyToGenericMappings(
         update_mapping(IR::Attribute::FogCoordinate, 1);
     }
     for (size_t index = 0; index < IR::NUM_FIXEDFNCTEXTURE; ++index) {
-        auto attr = IR::Attribute::FixedFncTexture0S + index * 4;
+        IR::Attribute attr = IR::Attribute::FixedFncTexture0S + index * 4;
         if (state.AnyComponent(attr)) {
             update_mapping(attr, 4);
         }
@@ -227,6 +273,58 @@ void LowerGeometryPassthrough(const IR::Program& program, const HostTranslateInf
     }
 }
 
+bool IsSharedMemoryAccess(IR::Opcode opcode) {
+    switch (opcode) {
+    case IR::Opcode::LoadSharedU8:
+    case IR::Opcode::LoadSharedS8:
+    case IR::Opcode::LoadSharedU16:
+    case IR::Opcode::LoadSharedS16:
+    case IR::Opcode::LoadSharedU32:
+    case IR::Opcode::LoadSharedU64:
+    case IR::Opcode::LoadSharedU128:
+    case IR::Opcode::WriteSharedU8:
+    case IR::Opcode::WriteSharedU16:
+    case IR::Opcode::WriteSharedU32:
+    case IR::Opcode::WriteSharedU64:
+    case IR::Opcode::WriteSharedU128:
+    case IR::Opcode::SharedAtomicIAdd32:
+    case IR::Opcode::SharedAtomicSMin32:
+    case IR::Opcode::SharedAtomicUMin32:
+    case IR::Opcode::SharedAtomicSMax32:
+    case IR::Opcode::SharedAtomicUMax32:
+    case IR::Opcode::SharedAtomicInc32:
+    case IR::Opcode::SharedAtomicDec32:
+    case IR::Opcode::SharedAtomicAnd32:
+    case IR::Opcode::SharedAtomicOr32:
+    case IR::Opcode::SharedAtomicXor32:
+    case IR::Opcode::SharedAtomicExchange32:
+    case IR::Opcode::SharedAtomicExchange64:
+    case IR::Opcode::SharedAtomicExchange32x2:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Shared memory is sized only for compute programs. A program without it that still accesses it
+// makes the backends use storage they never declare (invalid SPIR-V, GLSL that does not compile).
+// Refuse it here as a program the recompiler cannot handle. Checked after dead code elimination,
+// so a removed access is not refused.
+void RejectSharedMemoryAccessWithoutSharedMemory(const IR::Program& program) {
+    if (program.shared_memory_size != 0) {
+        return;
+    }
+    for (const IR::Block* const block : program.blocks) {
+        for (const IR::Inst& inst : block->Instructions()) {
+            if (IsSharedMemoryAccess(inst.GetOpcode())) {
+                throw NotImplementedException("Shared memory access ({}) in a program without "
+                                              "shared memory",
+                                              inst.GetOpcode());
+            }
+        }
+    }
+}
+
 } // Anonymous namespace
 
 IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Block>& block_pool,
@@ -250,7 +348,7 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
         program.invocations = sph.common2.threads_per_input_primitive;
         program.is_geometry_passthrough = sph.common0.geometry_passthrough != 0;
         if (program.is_geometry_passthrough) {
-            const auto& mask{env.GpPassthroughMask()};
+            const std::array<u32, 8>& mask{env.GpPassthroughMask()};
             for (size_t i = 0; i < mask.size() * 32; ++i) {
                 program.info.passthrough.mask[i] = ((mask[i / 32] >> (i % 32)) & 1) == 0;
             }
@@ -306,6 +404,8 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
 
     CollectInterpolationInfo(env, program);
     AddNVNStorageBuffers(program);
+    RejectSharedMemoryAccessWithoutSharedMemory(program);
+    AddPointerWindowStorageBuffers(program);
     return program;
 }
 
@@ -314,7 +414,7 @@ IR::Program MergeDualVertexPrograms(IR::Program& vertex_a, IR::Program& vertex_b
     IR::Program result{};
     Optimization::VertexATransformPass(vertex_a);
     Optimization::VertexBTransformPass(vertex_b);
-    for (const auto& term : vertex_a.syntax_list) {
+    for (const IR::AbstractSyntaxNode& term : vertex_a.syntax_list) {
         if (term.type != IR::AbstractSyntaxNode::Type::Return) {
             result.syntax_list.push_back(term);
         }
@@ -323,7 +423,7 @@ IR::Program MergeDualVertexPrograms(IR::Program& vertex_a, IR::Program& vertex_b
                               vertex_b.syntax_list.end());
     result.blocks = GenerateBlocks(result.syntax_list);
     result.post_order_blocks = vertex_b.post_order_blocks;
-    for (const auto& block : vertex_a.post_order_blocks) {
+    for (IR::Block* const block : vertex_a.post_order_blocks) {
         result.post_order_blocks.push_back(block);
     }
     result.stage = Stage::VertexB;
@@ -333,7 +433,13 @@ IR::Program MergeDualVertexPrograms(IR::Program& vertex_a, IR::Program& vertex_b
     result.info.stores.mask |= vertex_b.info.stores.mask;
 
     Optimization::JoinTextureInfo(result.info, vertex_b.info);
+    // The pointer windows join last, so they stay after every other storage buffer
+    bool windows_written{RemovePointerWindows(result.info)};
+    windows_written |= RemovePointerWindows(vertex_b.info);
     Optimization::JoinStorageInfo(result.info, vertex_b.info);
+    if (result.info.uses_pointer_windows) {
+        AppendPointerWindows(result.info, windows_written);
+    }
     Optimization::DeadCodeEliminationPass(result);
     if (videoSettings.renderer_debug) {
         Optimization::VerificationPass(result);
@@ -343,7 +449,7 @@ IR::Program MergeDualVertexPrograms(IR::Program& vertex_a, IR::Program& vertex_b
 }
 
 void ConvertLegacyToGeneric(IR::Program& program, const Shader::RuntimeInfo& runtime_info) {
-    auto& stores = program.info.stores;
+    VaryingState& stores = program.info.stores;
     if (stores.Legacy()) {
         std::queue<IR::Attribute> unused_output_generics{};
         for (size_t index = 0; index < IR::NUM_GENERICS; ++index) {
@@ -357,7 +463,7 @@ void ConvertLegacyToGeneric(IR::Program& program, const Shader::RuntimeInfo& run
             for (IR::Inst& inst : block->Instructions()) {
                 switch (inst.GetOpcode()) {
                 case IR::Opcode::SetAttribute: {
-                    const auto attr = inst.Arg(0).Attribute();
+                    const IR::Attribute attr = inst.Arg(0).Attribute();
                     if (IsLegacyAttribute(attr)) {
                         stores.Set(program.info.legacy_stores_mapping[attr], true);
                         inst.SetArg(0, Shader::IR::Value(program.info.legacy_stores_mapping[attr]));
@@ -371,7 +477,7 @@ void ConvertLegacyToGeneric(IR::Program& program, const Shader::RuntimeInfo& run
         }
     }
 
-    auto& loads = program.info.loads;
+    VaryingState& loads = program.info.loads;
     if (loads.Legacy()) {
         std::queue<IR::Attribute> unused_input_generics{};
         for (size_t index = 0; index < IR::NUM_GENERICS; ++index) {
@@ -381,13 +487,13 @@ void ConvertLegacyToGeneric(IR::Program& program, const Shader::RuntimeInfo& run
                 unused_input_generics.push(IR::Attribute::Generic0X + index * 4);
             }
         }
-        auto mappings = GenerateLegacyToGenericMappings(
+        std::map<IR::Attribute, IR::Attribute> mappings = GenerateLegacyToGenericMappings(
             loads, unused_input_generics, runtime_info.previous_stage_legacy_stores_mapping);
         for (IR::Block* const block : program.post_order_blocks) {
             for (IR::Inst& inst : block->Instructions()) {
                 switch (inst.GetOpcode()) {
                 case IR::Opcode::GetAttribute: {
-                    const auto attr = inst.Arg(0).Attribute();
+                    const IR::Attribute attr = inst.Arg(0).Attribute();
                     if (IsLegacyAttribute(attr)) {
                         loads.Set(mappings[attr], true);
                         inst.SetArg(0, Shader::IR::Value(mappings[attr]));
@@ -419,7 +525,7 @@ IR::Program GenerateGeometryPassthrough(ObjectPool<IR::Inst>& inst_pool,
     program.info.stores.Set(source_program.info.emulated_layer, false);
 
     IR::Block* current_block = block_pool.Create(inst_pool);
-    auto& node{program.syntax_list.emplace_back()};
+    IR::AbstractSyntaxNode& node{program.syntax_list.emplace_back()};
     node.type = IR::AbstractSyntaxNode::Type::Block;
     node.data.block = current_block;
 
@@ -431,7 +537,7 @@ IR::Program GenerateGeometryPassthrough(ObjectPool<IR::Inst>& inst_pool,
     IR::IREmitter{*return_block}.Epilogue();
     current_block->AddBranch(return_block);
 
-    auto& merge{program.syntax_list.emplace_back()};
+    IR::AbstractSyntaxNode& merge{program.syntax_list.emplace_back()};
     merge.type = IR::AbstractSyntaxNode::Type::Block;
     merge.data.block = return_block;
     program.syntax_list.emplace_back().type = IR::AbstractSyntaxNode::Type::Return;
@@ -463,7 +569,7 @@ IR::Program GenerateVtgPassthroughVertex(ObjectPool<IR::Inst>& inst_pool,
     });
 
     IR::Block* const current_block{block_pool.Create(inst_pool)};
-    auto& node{program.syntax_list.emplace_back()};
+    IR::AbstractSyntaxNode& node{program.syntax_list.emplace_back()};
     node.type = IR::AbstractSyntaxNode::Type::Block;
     node.data.block = current_block;
 
@@ -504,7 +610,7 @@ IR::Program GenerateVtgPassthroughVertex(ObjectPool<IR::Inst>& inst_pool,
     IR::IREmitter{*return_block}.Epilogue();
     current_block->AddBranch(return_block);
 
-    auto& merge{program.syntax_list.emplace_back()};
+    IR::AbstractSyntaxNode& merge{program.syntax_list.emplace_back()};
     merge.type = IR::AbstractSyntaxNode::Type::Block;
     merge.data.block = return_block;
     program.syntax_list.emplace_back().type = IR::AbstractSyntaxNode::Type::Return;

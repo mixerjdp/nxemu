@@ -92,6 +92,13 @@ enum class AppletId : u32 {
     MyPage = 0x1A,
 };
 
+/// Applets that take web arguments and return a web result.
+constexpr bool IsWebAppletId(AppletId applet_id) {
+    return applet_id == AppletId::Web || applet_id == AppletId::Shop ||
+           applet_id == AppletId::OfflineWeb || applet_id == AppletId::LoginShare ||
+           applet_id == AppletId::WebAuth;
+}
+
 enum class AppletProgramId : u64 {
     QLaunch = 0x0100000000001000ull,
     Auth = 0x0100000000001001ull,
@@ -113,6 +120,7 @@ enum class AppletProgramId : u64 {
     WebAuth = 0x0100000000001011ull,
     Starter = 0x0100000000001012ull,
     MyPage = 0x0100000000001013ull,
+    OpenWeb = 0x0100000000001043ull,
     MaxProgramId = 0x0100000000001FFFull,
 };
 

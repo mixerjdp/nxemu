@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include <deque>
+#include <functional>
+#include <mutex>
 #include "yuzu_video_core/buffer_cache/buffer_cache_base.h"
 #include "yuzu_common/readback_reference.h"
 #include "yuzu_video_core/buffer_cache/memory_tracker_base.h"
@@ -32,12 +35,14 @@ public:
     explicit Buffer(BufferCacheRuntime&, VideoCommon::NullBufferParams null_params);
     explicit Buffer(BufferCacheRuntime& runtime, VAddr cpu_addr_, u64 size_bytes_);
 
-    [[nodiscard]] VkBufferView View(u32 offset, u32 size, VideoCore::Surface::PixelFormat format);
+    [[nodiscard]] VkBufferView View(u32 offset, u32 size, VideoCore::Surface::PixelFormat format,
+                                    const Scheduler& scheduler);
 
     /// View whose element count is the size the guest bound, the second view of a texel buffer
     /// descriptor when the device needs it (Device::NeedsTexelBufferPad)
     [[nodiscard]] VkBufferView SizeView(u32 offset, u32 size,
-                                        VideoCore::Surface::PixelFormat format);
+                                        VideoCore::Surface::PixelFormat format,
+                                        const Scheduler& scheduler);
 
     [[nodiscard]] VkBuffer Handle() const noexcept {
         return *buffer;
@@ -66,14 +71,23 @@ private:
         VideoCore::Surface::PixelFormat format;
         vk::BufferView handle;
         vk::BufferView size_handle;
+        /// Last tick whose commands may use the view
+        u64 last_use;
     };
 
+    /// Below this many views a buffer keeps them all
+    static constexpr size_t MIN_VIEW_SWEEP = 64;
+
     [[nodiscard]] const BufferView* FindOrCreateView(u32 offset, u32 size,
-                                                     VideoCore::Surface::PixelFormat format);
+                                                     VideoCore::Surface::PixelFormat format,
+                                                     const Scheduler& scheduler);
 
     const Device* device{};
     vk::Buffer buffer;
+    /// Views at offsets that move every frame would pile up for the buffer's whole life and
+    /// fill the driver's view table: the ones the GPU has finished with are dropped
     std::vector<BufferView> views;
+    size_t view_sweep_size{MIN_VIEW_SWEEP};
     VideoCommon::UsageTracker tracker;
     bool is_null{};
     std::shared_ptr<ReadbackShadow> readback_shadow;
@@ -115,6 +129,48 @@ public:
     bool CanReportMemoryUsage() const;
 
     bool ShouldStreamUniformBuffer(const Buffer& buffer, u32 offset, u32 size) const;
+
+    /// Prepares the guest RAM backing for on-demand device import (VK_EXT_external_memory_host),
+    /// so buffers that only the guest CPU writes can be bound in place without importing or
+    /// faulting unused guest RAM up front. Returns false when the device can't.
+    /// `on_pin` marks a backing range pinned (true) or released (false) while a driver that pins
+    /// its pages has it imported, so guest RAM reclaim leaves it alone.
+    bool InitHostMappedGuestMemory(const u8* base, uint64_t size,
+                                   std::function<void(uint64_t, uint64_t, bool)> on_pin = {});
+
+    /// Binds `size` bytes at `pointer` (inside the guest RAM backing) as a uniform buffer.
+    /// Imports the owning 32 MiB chunk on first use; returns false when the range can't be bound
+    /// in place (e.g. crosses a chunk boundary or unaligned).
+    bool BindHostMappedUniformBuffer(const u8* pointer, u32 size) {
+        const uint64_t offset = static_cast<uint64_t>(pointer - host_mapped_base);
+        if (offset >= host_mapped_size || host_mapped_size - offset < size ||
+            (offset & (host_mapped_ubo_alignment - 1)) != 0) {
+            return false;
+        }
+        const size_t chunk_index = static_cast<size_t>(offset >> HostMappedChunkBits);
+        const uint64_t local_offset = offset & (HostMappedChunkSize - 1);
+        if (local_offset + size > HostMappedChunkSize) [[unlikely]] {
+            return false;
+        }
+        const HostMappedChunk& chunk = host_mapped_chunks[chunk_index];
+        VkBuffer buffer = chunk.buffer;
+        if (buffer == VK_NULL_HANDLE) [[unlikely]] {
+            if (chunk.failed) {
+                return false;
+            }
+            buffer = ImportHostMappedChunk(chunk_index);
+            if (buffer == VK_NULL_HANDLE) {
+                return false;
+            }
+        }
+        if (local_offset + size > host_mapped_chunks[chunk_index].size) [[unlikely]] {
+            return false;
+        }
+        BindBuffer(buffer, static_cast<u32>(local_offset), size);
+        return true;
+    }
+
+    ~BufferCacheRuntime();
 
     u32 GetStorageBufferAlignment() const;
 
@@ -168,6 +224,12 @@ public:
     /// Binds uint8 indices widened to uint16 on the host. indices holds the binding's bytes from
     /// skip onwards; the widened buffer keeps that prefix so firstIndex stays valid.
     void BindHostUint8IndexBuffer(std::span<const u8> indices, u32 skip, bool primitive_restart);
+
+    /// Binds quad or quad-strip indices expanded into triangles on the host, the same
+    /// buffer QuadIndexedPass writes: @p indices are the guest's from the start of the
+    /// binding, and @p base_vertex (the draw's first index) is added to every index.
+    void BindHostQuadIndexBuffer(std::span<const u8> indices, IndexFormat index_format,
+                                 u32 base_vertex, u32 num_indices, bool is_strip);
 
     void BindVertexBuffer(u32 index, VkBuffer buffer, u32 offset, u32 size, u32 stride);
 
@@ -225,8 +287,7 @@ public:
         u32 offset{};
     };
 
-    std::span<u8> BindMappedUniformBuffer([[maybe_unused]] size_t stage,
-                                          [[maybe_unused]] u32 binding_index, u32 size) {
+    std::span<u8> BindMappedUniformBuffer(u32 size) {
         const StagingBufferRef ref = staging_pool.Request(size, MemoryUsage::Upload);
         last_stream_uniform = {ref.buffer, static_cast<u32>(ref.offset)};
         RebindStreamUniform(last_stream_uniform, size);
@@ -245,6 +306,15 @@ public:
         BindBuffer(buffer, offset, size);
     }
 
+    bool AllocatePrefetch(u32 size, u32& offset, u8*& pointer);
+    uint64_t PrefetchPosition() const noexcept {
+        return prefetch_head;
+    }
+    void ReleasePrefetch(uint64_t position);
+    void BindPrefetchedUniform(u32 offset, u32 size) {
+        BindBuffer(*prefetch_buffer, offset, size);
+    }
+
     void BindStorageBuffer(VkBuffer buffer, u32 offset, u32 size,
                            [[maybe_unused]] bool is_written) {
         BindBuffer(buffer, offset, size);
@@ -252,9 +322,9 @@ public:
 
     void BindTextureBuffer(Buffer& buffer, u32 offset, u32 size,
                            VideoCore::Surface::PixelFormat format) {
-        guest_descriptor_queue.AddTexelBuffer(buffer.View(offset, size, format));
+        guest_descriptor_queue.AddTexelBuffer(buffer.View(offset, size, format, scheduler));
         if (device.NeedsTexelBufferPad()) {
-            guest_descriptor_queue.AddTexelBuffer(buffer.SizeView(offset, size, format));
+            guest_descriptor_queue.AddTexelBuffer(buffer.SizeView(offset, size, format, scheduler));
         }
     }
 
@@ -273,10 +343,50 @@ private:
     GuestDescriptorQueue& guest_descriptor_queue;
     StreamUniformRef last_stream_uniform{};
 
+    static constexpr uint64_t PrefetchRingSize = uint64_t{32} << 20;
+    vk::Buffer prefetch_buffer;
+    std::span<u8> prefetch_span;
+    uint64_t prefetch_alignment{};
+    uint64_t prefetch_head{};
+    uint64_t prefetch_tail{};
+    uint64_t prefetch_released{};
+    std::mutex prefetch_mutex;
+    struct PrefetchRelease {
+        uint64_t position;
+        u64 tick;
+    };
+    std::deque<PrefetchRelease> prefetch_releases;
+
     std::shared_ptr<QuadArrayIndexBuffer> quad_array_index_buffer;
     std::shared_ptr<QuadStripIndexBuffer> quad_strip_index_buffer;
 
     vk::Buffer null_buffer;
+
+    /// Guest RAM imported on demand in disjoint 32 MiB chunks so unused guest DRAM is never
+    /// faulted into the working set by a monolithic multi-GiB VK_EXT_external_memory_host import.
+    static constexpr size_t HostMappedChunkBits = 25;
+    static constexpr uint64_t HostMappedChunkSize = uint64_t{1} << HostMappedChunkBits;
+    struct HostMappedChunk {
+        VkBuffer buffer{};
+        VkDeviceMemory memory{};
+        uint64_t size{};
+        bool failed{};
+    };
+    VkBuffer ImportHostMappedChunk(size_t chunk_index);
+
+    std::vector<HostMappedChunk> host_mapped_chunks;
+    /// Set only when the driver pins imported pages: called around each chunk's lifetime
+    std::function<void(uint64_t, uint64_t, bool)> host_mapped_on_pin;
+    PFN_vkGetMemoryHostPointerPropertiesEXT pfn_get_host_pointer_properties{};
+    PFN_vkGetBufferMemoryRequirements pfn_get_buffer_memory_requirements{};
+    const u8* host_mapped_base{};
+    uint64_t host_mapped_size{};
+    uint64_t host_mapped_ubo_alignment{256};
+    uint64_t host_mapped_min_alignment{4096};
+    u32 host_mapped_type_bits{};
+    size_t host_mapped_imported_chunks{};
+    uint64_t host_mapped_imported_bytes{};
+
     std::array<u32, 32> vertex_binding_map = VertexInputMapping{}.bindings;
     bool compact_vertex_bindings{};
     bool track_vertex_input_strides{};
@@ -302,15 +412,6 @@ struct BufferCacheParams {
     using Buffer = Vulkan::Buffer;
     using Async_Buffer = Vulkan::StagingBufferRef;
     using MemoryTracker = VideoCommon::MemoryTrackerBase<Tegra::MaxwellDeviceMemoryManager>;
-
-    static constexpr bool IS_OPENGL = false;
-    static constexpr bool HAS_PERSISTENT_UNIFORM_BUFFER_BINDINGS = false;
-    static constexpr bool HAS_FULL_INDEX_AND_PRIMITIVE_SUPPORT = false;
-    static constexpr bool NEEDS_BIND_UNIFORM_INDEX = false;
-    static constexpr bool NEEDS_BIND_STORAGE_INDEX = false;
-    static constexpr bool USE_MEMORY_MAPS = true;
-    static constexpr bool SEPARATE_IMAGE_BUFFER_BINDINGS = false;
-    static constexpr bool USE_MEMORY_MAPS_FOR_UPLOADS = true;
 };
 
 using BufferCache = VideoCommon::BufferCache<BufferCacheParams>;

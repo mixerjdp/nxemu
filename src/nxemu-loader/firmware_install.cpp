@@ -1,15 +1,19 @@
 #include "firmware_install.h"
 #include "core/file_sys/card_image.h"
+#include "core/file_sys/partition_filesystem.h"
+#include "core/file_sys/vfs/vfs_nx.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/filesystem.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs.h"
 #include "core/file_sys/vfs/vfs.h"
+#include "core/loader/loader.h"
 #include "firmware_zip.h"
 #include <algorithm>
 #include <cctype>
 #include <exception>
 #include <fstream>
+#include <set>
 #include <vector>
 #include <yuzu_common/fs/fs.h>
 #include <yuzu_common/fs/fs_util.h>
@@ -23,6 +27,7 @@ using FirmwareInstall::Version;
 constexpr uint64_t SystemUpdateTitleId = 0x0100000000000816ULL;
 constexpr uint64_t FirmwareVersionSystemDataId = 0x0100000000000809ULL;
 constexpr size_t kCopyBufferSize = 1024 * 1024;
+constexpr uint64_t kMaxEntryNameSize = 256;
 
 constexpr const char * kInstalled = "registered";
 constexpr const char * kStaging = "registered.installing";
@@ -33,18 +38,20 @@ std::filesystem::path ContentsDirectory()
     return Common::FS::GetYuzuPath(Common::FS::YuzuPath::NANDDir) / "system" / "Contents";
 }
 
+std::string_view TakeLastComponent(std::string_view & path)
+{
+    const size_t separator = path.find_last_of("/\\");
+    const std::string_view component = separator == std::string_view::npos ? path : path.substr(separator + 1);
+    path = separator == std::string_view::npos ? std::string_view() : path.substr(0, separator);
+    return component;
+}
+
 std::string RegisteredName(std::string_view packagePath)
 {
-    const auto lastComponent = [](std::string_view & path) {
-        const size_t separator = path.find_last_of("/\\");
-        const std::string_view component = separator == std::string_view::npos ? path : path.substr(separator + 1);
-        path = separator == std::string_view::npos ? std::string_view() : path.substr(0, separator);
-        return component;
-    };
-    std::string_view name = lastComponent(packagePath);
+    std::string_view name = TakeLastComponent(packagePath);
     if (name == "00")
     {
-        name = lastComponent(packagePath);
+        name = TakeLastComponent(packagePath);
     }
     const size_t dot = name.rfind('.');
     if (dot == std::string_view::npos || dot == 0)
@@ -57,7 +64,13 @@ std::string RegisteredName(std::string_view packagePath)
     {
         return {};
     }
-    return std::string(name.substr(0, dot)) + ".nca";
+    // NCA names are hex ids. On Windows a different drive prefix (D:x.nca) makes the join drop the staging folder.
+    const std::string_view stem = name.substr(0, dot);
+    if (!std::all_of(stem.begin(), stem.end(), [](unsigned char c) { return std::isalnum(c) || c == '.'; }))
+    {
+        return {};
+    }
+    return std::string(stem) + ".nca";
 }
 
 bool ReadVersionFile(const FileSys::NCA & nca, Version & version)
@@ -68,10 +81,38 @@ bool ReadVersionFile(const FileSys::NCA & nca, Version & version)
     return version_file != nullptr && version_file->ReadBytes(reinterpret_cast<uint8_t *>(&version), sizeof(version), 0) == sizeof(version);
 }
 
+// NXEmu reads NCAs decrypted to its DNCA form only; a console dump keeps its header encrypted.
+constexpr size_t kNcaMagicOffset = 0x200;
+constexpr size_t kNcaHeaderStart = kNcaMagicOffset + 4;
+constexpr size_t kNcaHeaderSize = 0xC00;
+
+bool HasDecryptedMagic(const uint8_t * start)
+{
+    return std::equal(start + kNcaMagicOffset, start + kNcaHeaderStart, "DNCA");
+}
+
+bool IsUndecryptedNca(const FileSys::VirtualFile & file)
+{
+    std::array<uint8_t, kNcaHeaderStart> start{};
+    if (file->GetSize() < kNcaHeaderSize || file->Read(start.data(), start.size(), 0) != start.size())
+    {
+        return false;
+    }
+    return !HasDecryptedMagic(start.data());
+}
+
+// The first NCA of a package tells whether it was decrypted, before anything is copied.
+FirmwareInstallStatus RefuseUndecrypted()
+{
+    LOG_ERROR(Core, "Firmware install: the package holds NCAs that are still encrypted");
+    return FirmwareInstallStatus::Encrypted;
+}
+
 struct Inspection
 {
     bool describesSystemUpdate = false;
     bool hasVersion = false;
+    size_t encryptedNcas = 0;
     Version version{};
 
     void Add(const FileSys::VirtualFile & file)
@@ -79,6 +120,7 @@ struct Inspection
         const FileSys::NCA nca(file);
         if (nca.GetStatus() != LoaderResultStatus::Success)
         {
+            encryptedNcas += IsUndecryptedNca(file) ? 1 : 0;
             return;
         }
         if (nca.GetType() == FileSys::NCAContentType::Meta && nca.GetTitleId() == SystemUpdateTitleId)
@@ -92,6 +134,111 @@ struct Inspection
     }
     bool IsFirmware() const { return describesSystemUpdate && hasVersion; }
 };
+
+uint32_t ReadLE32(const uint8_t * p)
+{
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+}
+
+uint64_t ReadLE64(const uint8_t * p)
+{
+    return uint64_t(ReadLE32(p)) | (uint64_t(ReadLE32(p + 4)) << 32);
+}
+
+// The legacy partition parser trusts its tables, so bound them here before it follows names and offsets.
+FileSys::VirtualDir OpenSourcePartition(const FileSys::VirtualFile & source)
+{
+    if (source == nullptr || source->GetSize() < 16) return nullptr;
+    const std::vector<u8> header = source->ReadBytes(16);
+    if (header.size() != 16) return nullptr;
+    const bool hfs = std::equal(header.begin(), header.begin() + 4, "HFS0");
+    if (!hfs && !std::equal(header.begin(), header.begin() + 4, "PFS0")) return nullptr;
+    const uint32_t count = ReadLE32(header.data() + 4), strings = ReadLE32(header.data() + 8);
+    if (count > 4096 || strings > 1024 * 1024) return nullptr;
+    const uint64_t entry_size = hfs ? 64 : 24;
+    const uint64_t names = 16 + uint64_t(count) * entry_size, data = names + strings;
+    if (data > source->GetSize()) return nullptr;
+    const std::vector<u8> metadata = source->ReadBytes(static_cast<size_t>(data));
+    if (metadata.size() != data) return nullptr;
+    std::set<std::string> seen;
+    std::vector<std::pair<uint64_t, uint64_t>> ranges;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const uint8_t * entry = metadata.data() + 16 + uint64_t(i) * entry_size;
+        const uint64_t offset = ReadLE64(entry), size = ReadLE64(entry + 8);
+        const uint32_t name_offset = ReadLE32(entry + 16);
+        if (name_offset >= strings || offset > source->GetSize() - data || size > source->GetSize() - data - offset || (hfs && ReadLE32(entry + 20) > size)) return nullptr;
+        const std::vector<u8>::const_iterator first = metadata.begin() + static_cast<size_t>(names + name_offset);
+        const std::vector<u8>::const_iterator limit = first + static_cast<std::ptrdiff_t>(std::min<uint64_t>(strings - name_offset, kMaxEntryNameSize));
+        const std::vector<u8>::const_iterator last = std::find(first, limit, uint8_t(0));
+        if (last == limit) return nullptr;
+        const std::string name(first, last);
+        if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\") != std::string::npos || !seen.insert(name).second) return nullptr;
+        ranges.emplace_back(offset, offset + size);
+    }
+    std::sort(ranges.begin(), ranges.end());
+    for (size_t i = 1; i < ranges.size(); ++i) if (ranges[i].first < ranges[i - 1].second) return nullptr;
+    std::shared_ptr<FileSys::PartitionFilesystem> partition = std::make_shared<FileSys::PartitionFilesystem>(source);
+    return partition->GetStatus() == LoaderResultStatus::Success ? partition : nullptr;
+}
+
+// Kept out of SourceFirmwarePartition: the launch probe would inspect every NCA of each game .dnsp.
+FileSys::VirtualDir DnspFirmwarePartition(const FileSys::VirtualFile & file)
+{
+    std::array<uint8_t, 4> magic{};
+    if (file->Read(magic.data(), magic.size(), 0) != magic.size() || magic != std::array<uint8_t, 4>{'P', 'F', 'S', '0'}) return nullptr;
+    const FileSys::VirtualDir partition = OpenSourcePartition(file);
+    if (partition == nullptr) return nullptr;
+    Inspection inspection;
+    for (const FileSys::VirtualFile & entry : partition->GetFiles()) inspection.Add(entry);
+    return inspection.IsFirmware() ? partition : nullptr;
+}
+
+FileSys::VirtualDir SourceFirmwarePartition(const FileSys::VirtualFile & file, std::string_view host_path,
+                                          Version * version = nullptr)
+{
+    if (file == nullptr) return nullptr;
+    std::array<uint8_t, 4> magic{};
+    const bool nx_magic = file->Read(magic.data(), magic.size(), 0) == magic.size() &&
+                          magic == std::array<uint8_t, 4>{'N', 'X', 'A', 'R'};
+    if (!nx_magic && Loader::GuessFromFilename(file->GetName()) != LoaderFileType::NX)
+    {
+        FileSys::XCI card(file);
+        if (card.GetStatus() != LoaderResultStatus::Success || card.GetSystemUpdateVersion() == 0) return nullptr;
+        const FileSys::VirtualDir partition = card.GetUpdatePartition();
+        if (partition == nullptr || version == nullptr) return partition;
+        Inspection inspection;
+        for (const FileSys::VirtualFile & entry : partition->GetFiles()) inspection.Add(entry);
+        if (!inspection.IsFirmware()) return nullptr;
+        *version = inspection.version;
+        return partition;
+    }
+
+    // An NX with a damaged primary header can still use its second header page.
+    const nx::Result<std::shared_ptr<nx::Session>> opened = FileSys::OpenNxSession(file, host_path);
+    if (!opened) return nullptr;
+    const std::shared_ptr<nx::Session> & session = *opened.value;
+    const std::vector<nx::SourceResource> & resources = session->archive().source_resources();
+    FileSys::VirtualDir selected;
+    Version selected_version{};
+    for (uint32_t i = 0; i < resources.size(); ++i)
+    {
+        const nx::SourceResource & resource = resources[i];
+        if (resource.kind != 1 || session->archive().applications()[resource.application_index].platform != 1) continue;
+        const FileSys::VirtualFile source = FileSys::NxSourceResourceFile(session, i, "partition.hfs0");
+        const FileSys::VirtualDir partition = OpenSourcePartition(source);
+        if (partition == nullptr) continue;
+        Inspection inspection;
+        for (const FileSys::VirtualFile & entry : partition->GetFiles()) inspection.Add(entry);
+        if (inspection.IsFirmware() && (selected == nullptr || FirmwareInstall::IsNewer(inspection.version, selected_version)))
+        {
+            selected = partition;
+            selected_version = inspection.version;
+        }
+    }
+    if (selected != nullptr && version != nullptr) *version = selected_version;
+    return selected;
+}
 
 class Staging
 {
@@ -134,15 +281,16 @@ public:
         {
             return FirmwareInstallStatus::SourceUnreadable;
         }
-        FileSys::XCI card(file);
-        if (card.GetStatus() == LoaderResultStatus::Success)
-        {
-            return FillFromGameCard(card);
-        }
-        switch (ExtractFirmwareZip(file, m_directory, RegisteredName, [this](uint64_t done, uint64_t total) { return Report(FirmwareInstallStage::Copying, done, total); }))
+        FileSys::VirtualDir update = DnspFirmwarePartition(file);
+        if (update == nullptr) update = SourceFirmwarePartition(file, Common::FS::PathToUTF8String(source));
+        if (update != nullptr) return FillFromPartition(update);
+        switch (ExtractFirmwareZip(
+            file, m_directory, RegisteredName, [this](uint64_t done, uint64_t total) { return Report(FirmwareInstallStage::Copying, done, total); },
+            kNcaHeaderStart, HasDecryptedMagic))
         {
         case FirmwareZipResult::Extracted: return FirmwareInstallStatus::Installed;
         case FirmwareZipResult::Cancelled: return FirmwareInstallStatus::Cancelled;
+        case FirmwareZipResult::Refused: return RefuseUndecrypted();
         case FirmwareZipResult::NotAnArchive: return FirmwareInstallStatus::NotFirmware;
         default: return FirmwareInstallStatus::CopyFailed;
         }
@@ -172,7 +320,16 @@ public:
                 inspection.Add(file);
             }
         }
-        return inspection.IsFirmware() ? FirmwareInstallStatus::Installed : FirmwareInstallStatus::NotFirmware;
+        if (inspection.IsFirmware())
+        {
+            return FirmwareInstallStatus::Installed;
+        }
+        if (inspection.encryptedNcas != 0)
+        {
+            LOG_ERROR(Core, "Firmware install: {} of {} NCAs are still encrypted", inspection.encryptedNcas, files.size());
+            return FirmwareInstallStatus::Encrypted;
+        }
+        return FirmwareInstallStatus::NotFirmware;
     }
 
     FirmwareInstallStatus Commit(::FileSystemController & fs_controller)
@@ -227,7 +384,7 @@ private:
         std::vector<Entry> entries;
         uint64_t total = 0;
         std::error_code error;
-        const auto options = std::filesystem::directory_options::skip_permission_denied;
+        const std::filesystem::directory_options options = std::filesystem::directory_options::skip_permission_denied;
         for (std::filesystem::recursive_directory_iterator entry(source, options, error), end; !error && entry != end; entry.increment(error))
         {
             std::error_code entryError;
@@ -251,6 +408,17 @@ private:
         {
             return FirmwareInstallStatus::NotFirmware;
         }
+        const std::vector<Entry>::const_iterator first =
+            std::find_if(entries.begin(), entries.end(), [](const Entry & entry) { return entry.size >= kNcaHeaderSize; });
+        if (first != entries.end())
+        {
+            std::array<char, kNcaHeaderStart> start{};
+            std::ifstream input(first->path, std::ios::binary);
+            if (input.read(start.data(), start.size()) && !HasDecryptedMagic(reinterpret_cast<const uint8_t *>(start.data())))
+            {
+                return RefuseUndecrypted();
+            }
+        }
         uint64_t done = 0;
         for (const Entry & entry : entries)
         {
@@ -272,13 +440,8 @@ private:
         return FirmwareInstallStatus::Installed;
     }
 
-    FirmwareInstallStatus FillFromGameCard(FileSys::XCI & card)
+    FirmwareInstallStatus FillFromPartition(const FileSys::VirtualDir & update)
     {
-        const FileSys::VirtualDir update = card.GetUpdatePartition();
-        if (update == nullptr || card.GetSystemUpdateVersion() == 0)
-        {
-            return FirmwareInstallStatus::NotFirmware;
-        }
         struct Entry
         {
             FileSys::VirtualFile file;
@@ -298,6 +461,12 @@ private:
         if (entries.empty())
         {
             return FirmwareInstallStatus::NotFirmware;
+        }
+        const std::vector<Entry>::const_iterator first =
+            std::find_if(entries.begin(), entries.end(), [](const Entry & entry) { return entry.file->GetSize() >= kNcaHeaderSize; });
+        if (first != entries.end() && IsUndecryptedNca(first->file))
+        {
+            return RefuseUndecrypted();
         }
         uint64_t done = 0;
         for (const Entry & entry : entries)
@@ -440,19 +609,7 @@ bool FirmwareInstall::ReadGameCardVersion(const FileSys::VirtualFilesystem & vfs
     {
         return false;
     }
-    FileSys::XCI card(file);
-    const FileSys::VirtualDir update = card.GetStatus() == LoaderResultStatus::Success ? card.GetUpdatePartition() : nullptr;
-    if (update == nullptr || card.GetSystemUpdateVersion() == 0)
-    {
-        return false;
-    }
-    Inspection inspection;
-    for (const FileSys::VirtualFile & update_file : update->GetFiles())
-    {
-        inspection.Add(update_file);
-    }
-    version = inspection.version;
-    return inspection.IsFirmware();
+    return SourceFirmwarePartition(file, Common::FS::PathToUTF8String(path), &version) != nullptr;
 }
 
 bool FirmwareInstall::IsNewer(const Version & package, const Version & installed)
@@ -470,7 +627,7 @@ bool FirmwareInstall::IsNewer(const Version & package, const Version & installed
 
 std::string FirmwareInstall::DisplayVersion(const Version & version)
 {
-    const auto end = std::find(version.display_version.begin(), version.display_version.end(), '\0');
+    const std::array<char, 0x18>::const_iterator end = std::find(version.display_version.begin(), version.display_version.end(), '\0');
     const std::string text(version.display_version.begin(), end);
     return text.empty() ? "unknown" : text;
 }

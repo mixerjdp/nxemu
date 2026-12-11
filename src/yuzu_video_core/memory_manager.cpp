@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
+#include <cstring>
+#include <utility>
 
 #include "yuzu_common/alignment.h"
 #include "yuzu_common/yuzu_assert.h"
@@ -43,10 +46,10 @@ MemoryManager::MemoryManager(MaxwellDeviceMemoryManager& memory_, u64 address_sp
     page_table_mask = page_table_size - 1;
     big_page_table_mask = big_page_table_size - 1;
 
-    big_entries.resize(big_page_table_size / 32, 0);
-    big_page_table_dev.resize(big_page_table_size);
-    big_page_continuous.resize(big_page_table_size / continuous_bits, 0);
-    entries.resize(page_table_size / 32, 0);
+    big_entries.resize_lazy(big_page_table_size / 32);
+    big_page_table_dev.resize_lazy(big_page_table_size);
+    big_page_continuous.resize_lazy(big_page_table_size / continuous_bits);
+    entries.resize_lazy(page_table_size / 32);
 }
 
 MemoryManager::MemoryManager(Tegra::Host1x::Host1x & host1x, u64 address_space_bits_, GPUVAddr split_address_, u64 big_page_bits_, u64 page_bits_) :
@@ -131,11 +134,11 @@ void MemoryManager::NotifyMappingChanged(GPUVAddr gpu_addr, DAddr dev_addr, size
     };
     for (u64 offset{}; offset < size;) {
         const GPUVAddr current_gpu_addr = gpu_addr + offset;
-        const auto big_entry = GetEntry<true>(current_gpu_addr);
+        const EntryType big_entry = GetEntry<true>(current_gpu_addr);
         const bool has_small_pages = big_entry == EntryType::Free ||
                                      big_entry == EntryType::SmallPages;
         const bool use_big_page = is_big_pages && !has_small_pages;
-        const auto old_entry = has_small_pages
+        const EntryType old_entry = has_small_pages
                                    ? GetEntry<false>(current_gpu_addr)
                                    : big_entry;
         const size_t range_size = use_big_page ? big_page_size : page_size;
@@ -177,7 +180,7 @@ GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr de
         const GPUVAddr current_gpu_addr = gpu_addr + offset;
         SetEntry<false>(current_gpu_addr, entry_type);
         if constexpr (entry_type == EntryType::Mapped) {
-            const auto index = PageEntryIndex<false>(current_gpu_addr);
+            const std::size_t index = PageEntryIndex<false>(current_gpu_addr);
             page_table[index] = static_cast<u32>((dev_addr + offset) >> cpu_page_bits);
         }
     }
@@ -192,7 +195,7 @@ void MemoryManager::PrepareSmallPageMapping(GPUVAddr gpu_addr, size_t size) {
     }
     const GPUVAddr last = (gpu_addr + size - 1) & ~big_page_mask;
     for (GPUVAddr base = gpu_addr & ~big_page_mask; base <= last; base += big_page_size) {
-        const auto old_entry = GetEntry<true>(base);
+        const EntryType old_entry = GetEntry<true>(base);
         if (old_entry == EntryType::SmallPages) {
             continue;
         }
@@ -226,7 +229,7 @@ GPUVAddr MemoryManager::BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr
         if constexpr (entry_type == EntryType::Mapped)
         {
             const DAddr current_dev_addr = dev_addr + offset;
-            const auto index = PageEntryIndex<true>(current_gpu_addr);
+            const std::size_t index = PageEntryIndex<true>(current_gpu_addr);
             big_page_table_dev[index] = static_cast<u32>(current_dev_addr >> cpu_page_bits);
             const bool is_continuous = ([&] {
                 uintptr_t base_ptr{
@@ -239,7 +242,7 @@ GPUVAddr MemoryManager::BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr
                      start_cpu < current_dev_addr + big_page_size; start_cpu += page_size)
                 {
                     base_ptr += page_size;
-                    auto next_ptr = reinterpret_cast<uintptr_t>(memory.GetPointer<u8>(start_cpu));
+                    uintptr_t next_ptr = reinterpret_cast<uintptr_t>(memory.GetPointer<u8>(start_cpu));
                     if (next_ptr == 0 || base_ptr != next_ptr)
                     {
                         return false;
@@ -283,7 +286,7 @@ std::optional<std::pair<GPUVAddr, std::size_t>> MemoryManager::GetSparseRegion(
         return std::nullopt;
     }
     std::unique_lock<std::mutex> lock(guard);
-    auto it = sparse_regions.upper_bound(gpu_addr);
+    std::map<GPUVAddr, GPUVAddr>::const_iterator it = sparse_regions.upper_bound(gpu_addr);
     if (it == sparse_regions.begin()) {
         return std::nullopt;
     }
@@ -301,7 +304,7 @@ GPUVAddr MemoryManager::MapSparse(GPUVAddr gpu_addr, std::size_t size, bool is_b
         GPUVAddr begin = gpu_addr;
         GPUVAddr end = gpu_addr + size;
         // Merge with the allocations this one overlaps
-        auto it = sparse_regions.upper_bound(begin);
+        std::map<GPUVAddr, GPUVAddr>::iterator it = sparse_regions.upper_bound(begin);
         if (it != sparse_regions.begin() && std::prev(it)->second > begin) {
             --it;
         }
@@ -332,7 +335,7 @@ void MemoryManager::Unmap(GPUVAddr gpu_addr, std::size_t size)
     {
         std::unique_lock<std::mutex> lock(guard);
         const GPUVAddr unmap_end = gpu_addr + size;
-        auto it = sparse_regions.upper_bound(gpu_addr);
+        std::map<GPUVAddr, GPUVAddr>::iterator it = sparse_regions.upper_bound(gpu_addr);
         if (it != sparse_regions.begin() && std::prev(it)->second > gpu_addr) {
             --it;
         }
@@ -406,7 +409,7 @@ std::optional<DAddr> MemoryManager::GpuToCpuAddress(GPUVAddr addr, std::size_t s
     const size_t page_last{(addr + size + page_size - 1) >> page_bits};
     while (page_index < page_last)
     {
-        const auto page_addr{GpuToCpuAddress(page_index << page_bits)};
+        const std::optional<DAddr> page_addr{GpuToCpuAddress(page_index << page_bits)};
         if (page_addr)
         {
             return page_addr;
@@ -419,7 +422,7 @@ std::optional<DAddr> MemoryManager::GpuToCpuAddress(GPUVAddr addr, std::size_t s
 template <typename T>
 T MemoryManager::Read(GPUVAddr addr) const
 {
-    if (auto page_pointer{GetPointer(addr)}; page_pointer)
+    if (const u8* page_pointer{GetPointer(addr)}; page_pointer)
     {
         // NOTE: Avoid adding any extra logic to this fast-path block
         T value;
@@ -435,7 +438,7 @@ T MemoryManager::Read(GPUVAddr addr) const
 template <typename T>
 void MemoryManager::Write(GPUVAddr addr, T data)
 {
-    if (auto page_pointer{GetPointer(addr)}; page_pointer)
+    if (u8* page_pointer{GetPointer(addr)}; page_pointer)
     {
         // NOTE: Avoid adding any extra logic to this fast-path block
         std::memcpy(page_pointer, &data, sizeof(T));
@@ -456,7 +459,7 @@ template void MemoryManager::Write<u64>(GPUVAddr addr, u64 data);
 
 u8 * MemoryManager::GetPointer(GPUVAddr gpu_addr)
 {
-    const auto address{GpuToCpuAddress(gpu_addr)};
+    const std::optional<DAddr> address{GpuToCpuAddress(gpu_addr)};
     if (!address)
     {
         return {};
@@ -467,7 +470,7 @@ u8 * MemoryManager::GetPointer(GPUVAddr gpu_addr)
 
 const u8 * MemoryManager::GetPointer(GPUVAddr gpu_addr) const
 {
-    const auto address{GpuToCpuAddress(gpu_addr)};
+    const std::optional<DAddr> address{GpuToCpuAddress(gpu_addr)};
     if (!address)
     {
         return {};
@@ -516,7 +519,7 @@ inline void MemoryManager::MemoryOperation(GPUVAddr gpu_src_addr, std::size_t si
     {
         const std::size_t copy_amount{
             std::min(static_cast<std::size_t>(used_page_size) - page_offset, remaining_size)};
-        auto entry = GetEntry<is_big_pages>(current_address);
+        EntryType entry = GetEntry<is_big_pages>(current_address);
         if (entry == EntryType::Mapped) [[likely]]
         {
             if constexpr (BOOL_BREAK_MAPPED)
@@ -579,8 +582,15 @@ void MemoryManager::ReadBlockImpl(GPUVAddr gpu_src_addr, void * dest_buffer, std
         {
             rasterizer->FlushRegion(dev_addr_base, copy_amount, which);
         }
-        u8 * physical = memory.GetPointer<u8>(dev_addr_base);
-        std::memcpy(dest_buffer, physical, copy_amount);
+        if (const u8 * physical = memory.GetPointer<u8>(dev_addr_base)) [[likely]]
+        {
+            std::memcpy(dest_buffer, physical, copy_amount);
+        }
+        else
+        {
+            // The device page was unmapped: zero fill like the unsafe read
+            memory.ReadBlockUnsafe(dev_addr_base, dest_buffer, copy_amount);
+        }
         dest_buffer = static_cast<u8 *>(dest_buffer) + copy_amount;
     };
     auto mapped_big = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
@@ -595,8 +605,14 @@ void MemoryManager::ReadBlockImpl(GPUVAddr gpu_src_addr, void * dest_buffer, std
         }
         else
         {
-            u8 * physical = memory.GetPointer<u8>(dev_addr_base);
-            std::memcpy(dest_buffer, physical, copy_amount);
+            if (const u8 * physical = memory.GetPointer<u8>(dev_addr_base)) [[likely]]
+            {
+                std::memcpy(dest_buffer, physical, copy_amount);
+            }
+            else
+            {
+                memory.ReadBlockUnsafe(dev_addr_base, dest_buffer, copy_amount);
+            }
         }
         dest_buffer = static_cast<u8 *>(dest_buffer) + copy_amount;
     };
@@ -617,10 +633,68 @@ void MemoryManager::ReadBlockUnsafe(GPUVAddr gpu_src_addr, void * dest_buffer, c
     ReadBlockImpl<false>(gpu_src_addr, dest_buffer, size, VideoCommon::CacheType::None);
 }
 
-template <bool is_safe>
-void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void * src_buffer, std::size_t size,
+bool MemoryManager::MatchesBlockUnsafe(GPUVAddr gpu_addr, std::span<const u8> expected) const
+{
+    bool mismatch = false;
+    const auto compare = [&](const u8* bytes, size_t count) {
+        mismatch = std::memcmp(expected.data(), bytes, count) != 0;
+        expected = expected.subspan(count);
+        return mismatch;
+    };
+    const auto compare_device = [&](DAddr address, size_t count, bool contiguous) {
+        if (const u8* bytes = contiguous ? memory.GetPointer<u8>(address) : nullptr) {
+            return compare(bytes, count);
+        }
+        // A single GPU page may still span fragmented or unmapped device pages.
+        thread_local std::vector<u8> scratch;
+        scratch.resize(count);
+        memory.ReadBlockUnsafe(address, scratch.data(), count);
+        return compare(scratch.data(), count);
+    };
+    const auto compare_zeroes = [&](size_t, size_t, size_t count) {
+        static constexpr std::array<u8, 4096> zeroes{};
+        while (count != 0) {
+            const size_t chunk = std::min(count, zeroes.size());
+            if (compare(zeroes.data(), chunk)) {
+                return true;
+            }
+            count -= chunk;
+        }
+        return false;
+    };
+    const auto compare_small = [&](size_t page, size_t offset, size_t count) {
+        const DAddr address = (static_cast<DAddr>(page_table[page]) << cpu_page_bits) + offset;
+        return compare_device(address, count, true);
+    };
+    const auto compare_big = [&](size_t page, size_t offset, size_t count) {
+        const DAddr address =
+            (static_cast<DAddr>(big_page_table_dev[page]) << cpu_page_bits) + offset;
+        return compare_device(address, count, IsBigPageContinuous(page));
+    };
+    const auto compare_small_pages = [&](size_t page, size_t offset, size_t count) {
+        MemoryOperation<false>((page << big_page_bits) + offset, count, compare_small,
+                               compare_zeroes, compare_zeroes);
+        return mismatch;
+    };
+    MemoryOperation<true>(gpu_addr, expected.size(), compare_big, compare_zeroes,
+                          compare_small_pages);
+    return !mismatch;
+}
+
+template <bool is_safe, bool record_range>
+std::optional<DAddr> MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void * src_buffer, std::size_t size,
                                    [[maybe_unused]] VideoCommon::CacheType which)
 {
+    std::optional<DAddr> single_range;
+    auto record = [&](DAddr address, std::size_t copy_amount) {
+        if constexpr (record_range)
+        {
+            if (copy_amount == size)
+            {
+                single_range = address;
+            }
+        }
+    };
     auto just_advance = [&]([[maybe_unused]] std::size_t page_index, [[maybe_unused]] std::size_t offset, std::size_t copy_amount) {
         src_buffer = static_cast<const u8 *>(src_buffer) + copy_amount;
     };
@@ -631,6 +705,8 @@ void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void * src_buff
         {
             rasterizer->InvalidateRegion(dev_addr_base, copy_amount, which);
         }
+        record(dev_addr_base, copy_amount);
+        memory.PrepareEngineWrite(dev_addr_base, copy_amount);
         // A delayed readback can complete after the guest memory was unmapped at shutdown.
         if (u8 * physical = memory.GetPointer<u8>(dev_addr_base))
         {
@@ -645,6 +721,8 @@ void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void * src_buff
         {
             rasterizer->InvalidateRegion(dev_addr_base, copy_amount, which);
         }
+        record(dev_addr_base, copy_amount);
+        memory.PrepareEngineWrite(dev_addr_base, copy_amount);
         if (!IsBigPageContinuous(page_index)) [[unlikely]]
         {
             memory.WriteBlockUnsafe(dev_addr_base, src_buffer, copy_amount);
@@ -660,6 +738,7 @@ void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void * src_buff
         MemoryOperation<false>(base, copy_amount, mapped_normal, just_advance, just_advance);
     };
     MemoryOperation<true>(gpu_dest_addr, size, mapped_big, just_advance, write_short_pages);
+    return single_range;
 }
 
 void MemoryManager::WriteBlock(GPUVAddr gpu_dest_addr, const void * src_buffer, std::size_t size, VideoCommon::CacheType which)
@@ -672,10 +751,107 @@ void MemoryManager::WriteBlockUnsafe(GPUVAddr gpu_dest_addr, const void * src_bu
     WriteBlockImpl<false>(gpu_dest_addr, src_buffer, size, VideoCommon::CacheType::None);
 }
 
+void MemoryManager::WriteBlockForGpuReadback(GPUVAddr gpu_dest_addr, const void * src_buffer,
+                                             std::size_t size)
+{
+    auto just_advance = [&]([[maybe_unused]] std::size_t page_index,
+                            [[maybe_unused]] std::size_t offset,
+                            std::size_t copy_amount) {
+        src_buffer = static_cast<const u8 *>(src_buffer) + copy_amount;
+    };
+    auto mapped_normal = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
+        const DAddr dev_addr_base =
+            (static_cast<DAddr>(page_table[page_index]) << cpu_page_bits) + offset;
+        memory.WriteBlockForGpuReadback(dev_addr_base, src_buffer, copy_amount);
+        src_buffer = static_cast<const u8 *>(src_buffer) + copy_amount;
+    };
+    auto mapped_big = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
+        const DAddr dev_addr_base =
+            (static_cast<DAddr>(big_page_table_dev[page_index]) << cpu_page_bits) + offset;
+        memory.WriteBlockForGpuReadback(dev_addr_base, src_buffer, copy_amount);
+        src_buffer = static_cast<const u8 *>(src_buffer) + copy_amount;
+    };
+    auto write_short_pages = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
+        const GPUVAddr base = (page_index << big_page_bits) + offset;
+        MemoryOperation<false>(base, copy_amount, mapped_normal, just_advance, just_advance);
+    };
+    MemoryOperation<true>(gpu_dest_addr, size, mapped_big, just_advance, write_short_pages);
+}
+
+bool MemoryManager::TryRunInPlaceGpuReadback(GPUVAddr gpu_dest_addr, std::size_t size,
+                                             void (*fn)(u8*, u64, void*), void* user)
+{
+    if (!IsContinuousRange(gpu_dest_addr, size))
+    {
+        return false;
+    }
+    const std::optional<DAddr> dev_addr = GpuToCpuAddress(gpu_dest_addr);
+    if (!dev_addr)
+    {
+        return false;
+    }
+    return memory.TryRunInPlaceGpuReadback(*dev_addr, size, fn, user);
+}
+
 void MemoryManager::WriteBlockCached(GPUVAddr gpu_dest_addr, const void * src_buffer, std::size_t size)
 {
     WriteBlockImpl<false>(gpu_dest_addr, src_buffer, size, VideoCommon::CacheType::None);
     accumulator->Add(gpu_dest_addr, size);
+    accumulated_other_than_const_buffers = true;
+}
+
+std::optional<DAddr> MemoryManager::WriteConstBufferCached(GPUVAddr gpu_dest_addr,
+                                                          const void * src_buffer,
+                                                          std::size_t size)
+{
+    constexpr u64 device_page_size = u64{1} << cpu_page_bits;
+    const u64 offset = gpu_dest_addr & big_page_mask;
+    const bool within_one_device_page =
+        size != 0 && size <= device_page_size - (offset & (device_page_size - 1)) &&
+        size <= big_page_size - offset;
+    if (within_one_device_page && IsWithinGPUAddressRange(gpu_dest_addr) &&
+        GetEntry<true>(gpu_dest_addr) == EntryType::Mapped)
+    {
+        // One device page is contiguous even when the large page is not
+        const DAddr address =
+            (static_cast<DAddr>(big_page_table_dev[PageEntryIndex<true>(gpu_dest_addr)])
+             << cpu_page_bits) + offset;
+        memory.PrepareEngineWrite(address, size);
+        if (u8 * physical = memory.GetPointer<u8>(address))
+        {
+            std::memcpy(physical, src_buffer, size);
+        }
+        accumulator->Add(gpu_dest_addr, size);
+        return address;
+    }
+    const std::optional<DAddr> single_range = WriteBlockImpl<false, true>(
+        gpu_dest_addr, src_buffer, size, VideoCommon::CacheType::None);
+    accumulator->Add(gpu_dest_addr, size);
+    if (single_range)
+    {
+        return single_range;
+    }
+    const std::optional<DAddr> address = GpuToCpuAddress(gpu_dest_addr);
+    return address && IsContinuousRange(gpu_dest_addr, size) ? address : std::nullopt;
+}
+
+void MemoryManager::PrepareEngineWrite(GPUVAddr gpu_addr, uint64_t size)
+{
+    auto do_nothing = [&]([[maybe_unused]] std::size_t page_index,
+                          [[maybe_unused]] std::size_t offset,
+                          [[maybe_unused]] std::size_t copy_amount) {};
+
+    auto mapped_normal = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
+        memory.PrepareEngineWrite((static_cast<DAddr>(page_table[page_index]) << cpu_page_bits) + offset, copy_amount);
+    };
+    auto mapped_big = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
+        memory.PrepareEngineWrite((static_cast<DAddr>(big_page_table_dev[page_index]) << cpu_page_bits) + offset, copy_amount);
+    };
+    auto prepare_short_pages = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
+        GPUVAddr base = (page_index << big_page_bits) + offset;
+        MemoryOperation<false>(base, copy_amount, mapped_normal, do_nothing, do_nothing);
+    };
+    MemoryOperation<true>(gpu_addr, size, mapped_big, do_nothing, prepare_short_pages);
 }
 
 void MemoryManager::FlushRegion(GPUVAddr gpu_addr, size_t size, VideoCommon::CacheType which) const
@@ -728,10 +904,55 @@ bool MemoryManager::IsMemoryDirty(GPUVAddr gpu_addr, size_t size,
     return result;
 }
 
+std::optional<DAddr> MemoryManager::GpuToCpuAddressClamped(GPUVAddr gpu_addr, u32& size) const
+{
+    // Bind fast path: a range inside one mapped big page is linear, so the translation
+    // already read is the whole answer.
+    if (size != 0 && IsWithinGPUAddressRange(gpu_addr) &&
+        size <= big_page_size - (gpu_addr & big_page_mask) &&
+        GetEntry<true>(gpu_addr) == EntryType::Mapped) [[likely]]
+    {
+        return (static_cast<DAddr>(big_page_table_dev[PageEntryIndex<true>(gpu_addr)])
+                << cpu_page_bits) + (gpu_addr & big_page_mask);
+    }
+    const std::optional<DAddr> device_addr = GpuToCpuAddress(gpu_addr);
+    size = device_addr ? static_cast<u32>(MaxContinuousRange(gpu_addr, size)) : 0;
+    return device_addr;
+}
+
 size_t MemoryManager::MaxContinuousRange(GPUVAddr gpu_addr, size_t size) const
 {
+    if (!IsWithinGPUAddressRange(gpu_addr)) [[unlikely]] {
+        return 0;
+    }
+    // Nothing is mapped past the address space, and the page walk below must not index past it.
+    size = std::min<size_t>(size, address_space_size - gpu_addr);
     if (size <= page_size - (gpu_addr & page_mask)) {
         return IsContinuousRange(gpu_addr, size) ? size : 0;
+    }
+    // Uniform and vertex buffers are checked on every bind and rarely span more than two big
+    // pages. When the first one is mapped, read the answer from the big page table: the same
+    // result as the walk below, without the walk or its cache.
+    const GPUVAddr last_addr = gpu_addr + size - 1;
+    const size_t first_big = gpu_addr >> big_page_bits;
+    if ((last_addr >> big_page_bits) - first_big <= 1 && IsWithinGPUAddressRange(last_addr) &&
+        GetEntry<true>(gpu_addr) == EntryType::Mapped) {
+        const size_t head = big_page_size - (gpu_addr & big_page_mask);
+        if (size <= head) {
+            return size;
+        }
+        const GPUVAddr next = gpu_addr + head;
+        const EntryType next_entry = GetEntry<true>(next);
+        if (next_entry == EntryType::Mapped) {
+            const u32 linear_next = big_page_table_dev[first_big] +
+                                    static_cast<u32>(big_page_size >> cpu_page_bits);
+            return big_page_table_dev[first_big + 1] == linear_next ? size : head;
+        }
+        // A buffer bound past the end of its mapping: stop at the big page boundary,
+        // unless small pages continue it there, which the walk handles.
+        if (next_entry == EntryType::Reserved || GetEntry<false>(next) != EntryType::Mapped) {
+            return head;
+        }
     }
     thread_local ContinuousRangeCache cache;
     const u64 generation = mapping_generation.load(std::memory_order_acquire);
@@ -815,10 +1036,9 @@ void MemoryManager::InvalidateRegion(GPUVAddr gpu_addr, size_t size, VideoCommon
 void MemoryManager::CopyBlock(GPUVAddr gpu_dest_addr, GPUVAddr gpu_src_addr, std::size_t size,
                               VideoCommon::CacheType which)
 {
-    Tegra::Memory::GpuGuestMemoryScoped<u8, GuestMemoryFlags::SafeReadWrite> data(
-        *this, gpu_src_addr, size);
-    data.SetAddressAndSize(gpu_dest_addr, size);
+    Tegra::Memory::GpuGuestMemory<u8, GuestMemoryFlags::SafeRead> data(*this, gpu_src_addr, size);
     FlushRegion(gpu_dest_addr, size, which);
+    WriteBlock(gpu_dest_addr, data.data(), size);
 }
 
 bool MemoryManager::IsGranularRange(GPUVAddr gpu_addr, std::size_t size) const
@@ -847,10 +1067,13 @@ bool MemoryManager::IsContinuousRange(GPUVAddr gpu_addr, std::size_t size) const
     if (size == 0) {
         return true;
     }
+    if (!IsWithinGPUAddressRange(gpu_addr) || size > address_space_size - gpu_addr) [[unlikely]] {
+        return false;
+    }
     // A range contained in one small page cannot have a discontinuity. Read its
     // mapping directly instead of consulting the multi-page result cache.
     if (size <= page_size - (gpu_addr & page_mask)) {
-        const auto big_entry = GetEntry<true>(gpu_addr);
+        const EntryType big_entry = GetEntry<true>(gpu_addr);
         return big_entry == EntryType::Mapped ||
                (big_entry != EntryType::Reserved &&
                 GetEntry<false>(gpu_addr) == EntryType::Mapped);
@@ -928,6 +1151,18 @@ MemoryManager::GetSubmappedRange(GPUVAddr gpu_addr, std::size_t size) const
 {
     boost::container::small_vector<std::pair<GPUVAddr, std::size_t>, 32> result{};
     GetSubmappedRangeImpl<true>(gpu_addr, size, result);
+    return result;
+}
+
+boost::container::small_vector<std::pair<DAddr, std::size_t>, 32>
+MemoryManager::GetSubmappedDeviceRange(GPUVAddr gpu_addr, std::size_t size) const
+{
+    boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> result{};
+    if (!IsWithinGPUAddressRange(gpu_addr))
+    {
+        return result;
+    }
+    GetSubmappedRangeImpl<false>(gpu_addr, std::min<std::size_t>(size, address_space_size - gpu_addr), result);
     return result;
 }
 
@@ -1023,7 +1258,14 @@ void MemoryManager::FlushCaching()
     accumulator->Callback([this](GPUVAddr addr, size_t size) {
         GetSubmappedRangeImpl<false>(addr, size, page_stash2);
     });
-    rasterizer->InnerInvalidation(page_stash2);
+    if (std::exchange(accumulated_other_than_const_buffers, false))
+    {
+        rasterizer->InnerInvalidation(page_stash2);
+    }
+    else
+    {
+        rasterizer->InnerConstBufferInvalidation(page_stash2);
+    }
     page_stash2.clear();
     accumulator->Clear();
 }
@@ -1034,7 +1276,7 @@ const u8 * MemoryManager::GetSpan(const GPUVAddr src_addr, const std::size_t siz
     {
         return nullptr;
     }
-    auto dev_addr = GpuToCpuAddress(src_addr);
+    std::optional<DAddr> dev_addr = GpuToCpuAddress(src_addr);
     if (dev_addr)
     {
         return memory.GetSpan(*dev_addr, size);
@@ -1048,7 +1290,7 @@ u8 * MemoryManager::GetSpan(const GPUVAddr src_addr, const std::size_t size)
     {
         return nullptr;
     }
-    auto dev_addr = GpuToCpuAddress(src_addr);
+    std::optional<DAddr> dev_addr = GpuToCpuAddress(src_addr);
     if (dev_addr)
     {
         return memory.GetSpan(*dev_addr, size);

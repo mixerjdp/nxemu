@@ -43,23 +43,9 @@ enum class VramUsageMode : uint32_t
 
 enum class RendererBackend : uint32_t
 {
-    OpenGL = 0,
-    Vulkan,
+    Vulkan = 0,
     Null,
-};
-
-enum class ShaderBackend : uint32_t
-{
-    Glsl = 0,
-    Glasm,
-    SpirV,
-};
-
-enum class GpuAccuracy : uint32_t
-{
-    Normal = 0,
-    High,
-    Extreme,
+    Metal,
 };
 
 enum class FullscreenMode : uint32_t
@@ -119,7 +105,7 @@ enum class AntiAliasing : uint32_t
     Fxaa,
     Smaa,
     Cmaa2Intel,
-    SmaaHigh, // Keep the existing Smaa value/settings as Ultra.
+    SmaaHigh, // Smaa is the Ultra preset; its saved value cannot change.
     MaxEnum,
 };
 
@@ -228,6 +214,8 @@ struct ShaderProfileTask
     bool full_game{};
     // Import inspection only (optional): a recorded game version to compare with the profile.
     const char *context{};
+    // Export only: keep the predicted recipes no draw confirmed (a base pack's guesses).
+    bool keep_unconfirmed{};
 };
 enum class ShaderProfilePrevious : uint32_t
 {
@@ -253,6 +241,11 @@ struct ShaderProfileResult
     // Import inspection with a context: 2 when the profile was exported from that
     // version, 1 when it also covers it, 0 otherwise. Startup prefers them in this order.
     uint32_t context_match{};
+    // Import inspection: predicted recipes, and those of them seen drawn. A file holds only recipes
+    // drawn in play when every predicted one was seen drawn.
+    uint64_t synthetic{}, played{};
+    // Export: predicted recipes no draw confirmed, left out.
+    uint64_t dropped_unconfirmed{};
 };
 nxinterface IShaderProfileProgress
 {
@@ -283,7 +276,9 @@ nxinterface IVideo
     virtual void PushGPUEntries(int32_t bindId, const uint64_t * commandList, uint32_t commandListSize, const uint32_t * prefetchCommandlist, uint32_t prefetchCommandlistSize) = 0;
     virtual void PushCommandBuffer(int32_t bindId, const uint32_t * commandList, uint32_t commandListSize) = 0;
     virtual RasterizerDownloadArea HandleRasterizerDownload(const uint8_t * pointer, uint64_t size, RasterizerDownloadArea current_area) = 0;
-    virtual void HandleRasterizerWrite(const uint8_t * pointer, uint64_t size, uint64_t * last_page, RasterizerDirtyCollect collect, void * user_data) = 0;
+    virtual void HandleRasterizerWrite(const uint8_t * pointer, uint64_t size, uint64_t * last_page, RasterizerDirtyCollect collect, void * user_data, bool wait_protected_downloads = true) = 0;
+    // A write somewhere in the range, which the GPU caches must not take as covering all of it
+    virtual void HandleRasterizerCoarseWrite(const uint8_t * pointer, uint64_t size, RasterizerDirtyCollect collect, void * user_data) = 0;
     virtual void Host1xUnregisterProcess(uint64_t asid) = 0;
     virtual void DeregisterHostAction(uint32_t syncpoint_id, uint32_t handle) = 0;
     virtual uint32_t HostSyncpointValue(uint32_t id) = 0;
@@ -291,10 +286,17 @@ nxinterface IVideo
     virtual uint32_t HostSyncpointRegisterAction(uint32_t fence_id, uint32_t target_value, HostActionCallback operation, uint32_t slot, void * userData) = 0;
     virtual bool WaitHost(uint32_t syncpoint_id, uint32_t expected_value, std::stop_token stop) = 0;
     virtual uint32_t ShadersBuilding() = 0;
+    // Loading screen: start the game now and build the remaining shaders in the background.
+    virtual void ContinueShadersInBackground() = 0;
+    // Pipelines the background build has finished, of its total; the total is 0 when none runs.
+    virtual void BackgroundShaderProgress(uint32_t & done, uint32_t & total) = 0;
     virtual bool UseNvdec() = 0;
     virtual void ClearCdmaInstance(uint32_t id) = 0;
     virtual uint32_t GetAppletCaptureBuffer(uint8_t * out, uint32_t out_size) = 0;
     virtual void InvalidateMemory(const uint8_t * pointer, uint64_t size) = 0;
+    // A native write faulted on [pointer, pointer + size); pages up to max_coalesce_size after it may also
+    // be dropped from the buffer cache. Returns the bytes invalidated from pointer.
+    virtual uint64_t InvalidateNceMemory(const uint8_t * pointer, uint64_t size, uint64_t max_coalesce_size) = 0;
     virtual void NotifyWindowChanged() = 0;
     virtual uint32_t GetLinearAppletCaptureBuffer(uint8_t * out, uint32_t out_size, uint32_t * out_width, uint32_t * out_height) = 0;
     virtual void WaitForComposite() = 0;
@@ -305,13 +307,20 @@ nxinterface IVideo
     virtual void WaitInterfaceIdle() = 0;
     // Owns resources on every path; release exactly once after completion or cancellation,
     // before ClearCdmaInstance returns. The callback must not throw.
-    virtual void PushCommandBufferWithResources(int32_t bindId, const uint32_t * commandList,
-                                                uint32_t commandListSize, void * resources, void (*release)(void *)) = 0;
+    virtual void PushCommandBufferWithResources(int32_t bindId, const uint32_t * commandList, uint32_t commandListSize, void * resources, void (*release)(void *)) = 0;
     // Synchronous offline task. The caller keeps this module alive until return.
-    virtual bool ProcessShaderProfile(const ShaderProfileTask & task, IShaderProfileProgress & progress,
-                                      ShaderProfileResult & result, char * error, uint32_t error_size) = 0;
+    virtual bool ProcessShaderProfile(const ShaderProfileTask & task, IShaderProfileProgress & progress, ShaderProfileResult & result, char * error, uint32_t error_size) = 0;
     // Latest display composition geometry; no GPU wait and no applet-capture state.
     virtual VideoPresentationState GetPresentationState() = 0;
+    virtual void MeasureGpuTime(bool measure) = 0;
+    virtual uint64_t GpuTimeNs() = 0;
+    // The running renderer, not the setting; a setting change waits for the next launch.
+    virtual const char * RendererName() = 0;
+    // Runs where a host action would without fences passed at decode, which raise the host value earlier
+    virtual void SyncpointRegisterCompletionAction(uint32_t fence_id, uint32_t target_value, HostActionCallback operation, uint32_t slot, void * userData) = 0;
+    virtual bool IsSyncpointCompleted(uint32_t fence_id, uint32_t target_value) = 0;
+    // Runs once the GPU thread has recorded the work up to target_value, which the host GPU may still be running
+    virtual void SyncpointRegisterGuestAction(uint32_t fence_id, uint32_t target_value, HostActionCallback operation, uint32_t slot, void * userData) = 0;
 };
 
 EXPORT IVideo * CALL CreateVideo(IRenderWindow & renderWindow, ISystemModules & modules);

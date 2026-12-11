@@ -15,18 +15,31 @@
 #include <vector>
 
 #include "yuzu_video_core/buffer_cache/uniform_stream_reuse.h"
+#include "yuzu_video_core/texture_cache/descriptor_snapshot.h"
 #include "yuzu_video_core/texture_cache/image_view_descriptor_index.h"
 
 namespace {
 
 struct Memory {
     std::array<u8, 8192> bytes{};
-    u32 reads{};
+    mutable u32 reads{};
+    bool contiguous{};
 
-    void ReadBlockUnsafe(u64 address, void* dst, size_t size) {
+    bool MatchesBlockUnsafe(u64 address, std::span<const u8> expected) const {
+        assert(address <= bytes.size() && expected.size() <= bytes.size() - address);
+        return std::memcmp(bytes.data() + address, expected.data(), expected.size()) == 0;
+    }
+
+    void ReadBlockUnsafe(u64 address, void* dst, size_t size) const {
         assert(address <= bytes.size() && size <= bytes.size() - address);
         ++reads;
         std::memcpy(dst, bytes.data() + address, size);
+    }
+
+    // Keeps the reuse path on ReadBlockUnsafe, which counts reads
+    const u8* GetSpan(u64 address, size_t size) const {
+        assert(address <= bytes.size() && size <= bytes.size() - address);
+        return contiguous ? bytes.data() + address : nullptr;
     }
 };
 
@@ -38,7 +51,7 @@ struct Runtime {
     std::vector<std::vector<u8>> allocations;
     std::vector<StreamUniformRef> descriptors;
 
-    std::span<u8> BindMappedUniformBuffer(size_t, u32, u32 size) {
+    std::span<u8> BindMappedUniformBuffer(u32 size) {
         allocations.emplace_back(size);
         const StreamUniformRef ref{allocations.size() - 1};
         descriptors.push_back(ref);
@@ -59,58 +72,84 @@ struct UnsupportedRuntime {};
 static_assert(sizeof(VideoCommon::UniformStreamReuse<Runtime>) < 512 * 1024);
 static_assert(sizeof(VideoCommon::UniformStreamReuse<UnsupportedRuntime>) == 1);
 
+void TestDescriptorSnapshot() {
+    using VideoCommon::RefreshDescriptorSnapshot;
+    for (const bool contiguous : {false, true}) {
+        Memory memory;
+        memory.contiguous = contiguous;
+        std::vector<u32> snapshot;
+        std::vector<u32> scratch;
+        assert(RefreshDescriptorSnapshot(memory, 0, 1024, snapshot, scratch));
+        assert(!RefreshDescriptorSnapshot(memory, 0, 1024, snapshot, scratch));
+
+        // Guest memory can change without raising an invalidation on this draw.
+        memory.bytes[4095] = 0xff;
+        assert(RefreshDescriptorSnapshot(memory, 0, 1024, snapshot, scratch));
+        assert(snapshot.back() == 0xff000000);
+        assert(!RefreshDescriptorSnapshot(memory, 0, 1024, snapshot, scratch));
+        assert(memory.reads == (contiguous ? 0u : 2u));
+
+        // Moving the table, resizing it and switching to an empty prefix.
+        assert(RefreshDescriptorSnapshot(memory, 4096, 1024, snapshot, scratch));
+        assert(snapshot.back() == 0);
+        assert(RefreshDescriptorSnapshot(memory, 4096, 512, snapshot, scratch));
+        assert(RefreshDescriptorSnapshot(memory, 4096, 0, snapshot, scratch));
+        assert(!RefreshDescriptorSnapshot(memory, 4096, 0, snapshot, scratch));
+    }
+}
+
 void TestUniformReuse() {
     using VideoCommon::UniformStreamReuse;
     Memory memory;
     Runtime runtime;
     UniformStreamReuse<Runtime> reuse;
-    assert(reuse.Bind(runtime, memory, 0, 0, 0, 0, 128));
+    assert(reuse.Bind(runtime, memory, 0, 0, 0, 128));
     assert(runtime.allocations.size() == 1);
 
     // Same bytes at another guest address reuse the same staging allocation.
-    assert(reuse.Bind(runtime, memory, 0, 0, 0, 200, 128));
+    assert(reuse.Bind(runtime, memory, 0, 0, 200, 128));
     assert(runtime.allocations.size() == 1);
     assert(runtime.descriptors.back().allocation == 0);
 
     // Each changed value needs its own snapshot. After two misses, avoid more memcmps.
     memory.bytes[0] = 1;
-    assert(reuse.Bind(runtime, memory, 0, 0, 0, 0, 128));
+    assert(reuse.Bind(runtime, memory, 0, 0, 0, 128));
     assert(runtime.allocations.size() == 2);
     memory.bytes[0] = 2;
-    assert(reuse.Bind(runtime, memory, 0, 0, 0, 0, 128));
+    assert(reuse.Bind(runtime, memory, 0, 0, 0, 128));
     assert(runtime.allocations.size() == 3);
     memory.bytes[0] = 3;
-    assert(!reuse.Bind(runtime, memory, 0, 0, 0, 0, 128));
+    assert(!reuse.Bind(runtime, memory, 0, 0, 0, 128));
     assert(runtime.allocations.size() == 3);
-    const auto fallback = runtime.BindMappedUniformBuffer(0, 0, 128);
+    const std::span<u8> fallback = runtime.BindMappedUniformBuffer(128);
     memory.ReadBlockUnsafe(0, fallback.data(), fallback.size());
     assert(runtime.allocations.size() == 4 && runtime.allocations.back()[0] == 3);
 
     // A submitted command buffer changes the tick: no stale descriptor may be reused.
     ++runtime.tick;
-    assert(reuse.Bind(runtime, memory, 0, 0, 0, 0, 128));
+    assert(reuse.Bind(runtime, memory, 0, 0, 0, 128));
     assert(runtime.allocations.size() == 5);
-    assert(reuse.Bind(runtime, memory, 0, 0, 0, 0, 128));
+    assert(reuse.Bind(runtime, memory, 0, 0, 0, 128));
     assert(runtime.allocations.size() == 5);
 
     // Different stages/sizes never share snapshots by accident.
-    assert(reuse.Bind(runtime, memory, 1, 0, 0, 0, 128));
+    assert(reuse.Bind(runtime, memory, 1, 0, 0, 128));
     assert(runtime.allocations.size() == 6);
-    assert(reuse.Bind(runtime, memory, 0, 0, 0, 0, 64));
+    assert(reuse.Bind(runtime, memory, 0, 0, 0, 64));
     assert(runtime.allocations.size() == 7);
 
     // A newly created buffer cache starts empty, even on an identical runtime tick.
     UniformStreamReuse<Runtime> second_cache;
-    assert(second_cache.Bind(runtime, memory, 0, 0, 0, 0, 64));
+    assert(second_cache.Bind(runtime, memory, 0, 0, 0, 64));
     assert(runtime.allocations.size() == 8);
 
     const auto count = runtime.allocations.size();
-    assert(!reuse.Bind(runtime, memory, 0, 0, 0, 0, 4097));
-    assert(!reuse.Bind(runtime, memory, 0, 18, 0, 0, 16));
+    assert(!reuse.Bind(runtime, memory, 0, 0, 0, 4097));
+    assert(!reuse.Bind(runtime, memory, 0, 18, 0, 16));
     assert(runtime.allocations.size() == count);
     UniformStreamReuse<UnsupportedRuntime> unsupported;
     UnsupportedRuntime other;
-    assert(!unsupported.Bind(other, memory, 0, 0, 0, 0, 16));
+    assert(!unsupported.Bind(other, memory, 0, 0, 0, 16));
 
 #ifdef _WIN32
     _putenv_s("NXEMU_UNIFORM_STREAM_REUSE", "0");
@@ -118,7 +157,7 @@ void TestUniformReuse() {
     setenv("NXEMU_UNIFORM_STREAM_REUSE", "0", 1);
 #endif
     UniformStreamReuse<Runtime> disabled;
-    assert(!disabled.Bind(runtime, memory, 0, 0, 0, 0, 128));
+    assert(!disabled.Bind(runtime, memory, 0, 0, 0, 128));
 #ifdef _WIN32
     _putenv_s("NXEMU_UNIFORM_STREAM_REUSE", "");
 #else
@@ -222,6 +261,7 @@ void TestDescriptorReverseIndex() {
 } // namespace
 
 int main() {
+    TestDescriptorSnapshot();
     TestUniformReuse();
     TestDescriptorReverseIndex();
 }

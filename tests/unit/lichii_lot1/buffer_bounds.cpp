@@ -99,6 +99,16 @@ struct BufferCache
 {
     using Buffer = typename P::Buffer;
     static constexpr u32 CACHING_PAGEBITS = 16;
+    struct FindMemo
+    {
+        u64 page{~u64{0}};
+        u64 deletions{};
+        DAddr begin{};
+        DAddr end{};
+        BufferId buffer_id{};
+    };
+    std::array<FindMemo, 256> find_memos{};
+    u64 buffer_deletions{0};
     std::array<BufferId, 4> page_table{};
     std::array<Buffer, 2> slot_buffers{};
     Notifications memory_tracker, device_memory, runtime, untracked_gpu_writes,
@@ -108,7 +118,16 @@ struct BufferCache
     {
         ++changed;
     }
-    void UploadMemory(Buffer &, u64, u64, std::span<BufferCopy>)
+    void MarkGpuWriteHistory(DAddr address, u64 size)
+    {
+        gpu_write_history.Mark(address, static_cast<u32>(size));
+    }
+    void MarkRegionAsGpuModified(DAddr address, u64 size)
+    {
+        MarkGpuWriteHistory(address, size);
+        memory_tracker.MarkRegionAsGpuModified(address, static_cast<u32>(size));
+    }
+    void UploadMemory(Buffer &, u64, std::span<BufferCopy>)
     {
         ++uploads;
     }
@@ -116,7 +135,16 @@ struct BufferCache
     {
         ++cleared;
     }
+    void AddGpuModifiedRange(DAddr addr, u64 size)
+    {
+        gpu_modified_ranges.Add(addr, size);
+    }
+    void SubtractGpuModifiedRange(DAddr addr, u64 size)
+    {
+        gpu_modified_ranges.Subtract(addr, size);
+    }
     void MarkWrittenBuffer(BufferId, DAddr, u32, bool tracked = false);
+    void MarkWrittenWithoutReadback(BufferId, DAddr, u32);
     bool SynchronizeBuffer(Buffer &, DAddr, u32, boost::container::small_vector<BufferCopy, 4> &);
     bool SynchronizeBuffer(Buffer & buffer, DAddr address, u32 size)
     {
@@ -169,6 +197,7 @@ int main()
     const DAddr invalid = std::numeric_limits<u64>::max();
     Require(cache.SynchronizeBuffer(cache.slot_buffers[0], invalid, 16));
     cache.MarkWrittenBuffer(NULL_BUFFER_ID, invalid, 16);
+    cache.MarkWrittenWithoutReadback(NULL_BUFFER_ID, invalid, 16);
     for (const auto operation : {ObtainBufferOperation::MarkAsWritten,
                                  ObtainBufferOperation::DiscardWrite})
     {
@@ -186,4 +215,10 @@ int main()
     cache.MarkWrittenBuffer(1, 65536, 16);
     Require(cache.memory_tracker.calls == 2 && cache.device_memory.calls == 1);
     Require(cache.changed == 1 && cache.runtime.calls == 1);
+    // Without readback the GPU side still sees the write, but nothing is queued for the guest.
+    cache.MarkWrittenWithoutReadback(1, 65536, 16);
+    Require(cache.changed == 2 && cache.runtime.calls == 2);
+    Require(cache.memory_tracker.calls == 2 && cache.device_memory.calls == 1);
+    Require(cache.gpu_write_history.calls == 1 && cache.gpu_modified_ranges.calls == 1);
+    Require(cache.uncommitted_gpu_modified_ranges.calls == 1);
 }

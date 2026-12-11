@@ -176,6 +176,8 @@ public:
     Id track_write_func{};
     u32 write_track_member_index{};
     std::array<u32, Info::MAX_SSBOS> ssbo_write_slots{};
+    /// Indexed by the first flat index of each SSBO descriptor: nothing in the program writes it
+    std::array<bool, Info::MAX_SSBOS> ssbo_read_only{};
     std::vector<u32> image_buffer_write_slots;
     explicit EmitContext(const Profile& profile, const RuntimeInfo& runtime_info,
                          IR::Program& program, Bindings& binding);
@@ -336,6 +338,7 @@ public:
     u32 rescaling_textures_member_index{};
     u32 rescaling_images_member_index{};
     u32 rescaling_downfactor_member_index{};
+    u32 pointer_windows_member_index{};
     u32 rescaling_attachment_reads_member_index{};
     u32 texture_rescaling_index{};
     u32 image_rescaling_index{};
@@ -372,7 +375,7 @@ public:
     Id f32x2_min_cas{};
     Id f32x2_max_cas{};
 
-    Id write_storage_cas_loop_func{};
+    boost::container::small_vector<Id, 8> write_storage_cas_loop_funcs;
 
     Id load_global_func_u32{};
     Id load_global_func_u32x2{};
@@ -390,6 +393,7 @@ public:
     Id global_atomic_or_func_u32{};
     Id global_atomic_xor_func_u32{};
     Id global_atomic_exchange_func_u32{};
+    Id global_atomic_compare_exchange_func_u32{};
 
     bool need_input_position_indirect{};
     Id input_position{};
@@ -406,8 +410,11 @@ public:
     std::array<Id, 30> patches{};
 
     std::array<Id, 8> frag_color{};
+    /// Keep RT0 alpha unmodified until alpha testing and coverage have consumed it.
+    bool defer_frag_alpha_rounding{};
     Id sample_mask{};
     Id frag_depth{};
+    std::unordered_set<const IR::Inst*> frag_depth_ops;
 
     std::vector<Id> interfaces;
 
@@ -427,6 +434,7 @@ private:
     void DefineSharedMemoryFunctions(const IR::Program& program);
     void DefineConstantBuffers(const Info& info, u32& binding);
     void DefineConstantBufferIndirectFunctions(const Info& info);
+    void FindReadOnlyStorageBuffers(const IR::Program& program);
     void DefineStorageBuffers(const Info& info, u32& binding);
     void DefineTextureBuffers(const Info& info, u32& binding);
     void DefineImageBuffers(const Info& info, u32& binding);
@@ -434,7 +442,7 @@ private:
     void DefineRuntimeSamplers(const Info& info, u32& table_binding);
     void DefineImages(const Info& info, u32& binding, u32& scaling_index);
     void DefineAttributeMemAccess(const Info& info);
-    void DefineWriteStorageCasLoopFunction(const Info& info);
+    void DefineWriteStorageCasLoopFunction(const IR::Program& program);
     void DefineGlobalMemoryFunctions(const IR::Program& program);
     void DefineRescalingInput(const Info& info);
     void DefineRescalingInputPushConstant(const Info& info);

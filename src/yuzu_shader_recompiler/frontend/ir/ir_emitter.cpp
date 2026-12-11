@@ -1510,6 +1510,18 @@ U32U64 IREmitter::GlobalAtomicExchange(const U64& pointer_offset, const U32U64& 
     }
 }
 
+U32U64 IREmitter::GlobalAtomicCompareExchange(const U64& pointer_offset, const U32U64& value,
+                                              const U32U64& compare) {
+    switch (value.Type()) {
+    case Type::U32:
+        return Inst<U32>(Opcode::GlobalAtomicCompareExchange32, pointer_offset, value, compare);
+    case Type::U64:
+        return Inst<U64>(Opcode::GlobalAtomicCompareExchange64, pointer_offset, value, compare);
+    default:
+        ThrowInvalidType(value.Type());
+    }
+}
+
 F32 IREmitter::GlobalAtomicF32Add(const U64& pointer_offset, const Value& value,
                                   const FpControl control) {
     return Inst<F32>(Opcode::GlobalAtomicAddF32, Flags{control}, pointer_offset, value);
@@ -1856,6 +1868,12 @@ Value IREmitter::ImageQueryDimension(const Value& handle, const IR::U32& lod,
 Value IREmitter::ImageQueryDimension(const Value& handle, const IR::U32& lod,
                                      const IR::U1& skip_mips, TextureInstInfo info) {
     return Inst(Opcode::ImageQueryDimensions, Flags{info}, handle, lod, skip_mips);
+}
+
+U32 IREmitter::ImageQuerySamples(const Value& handle) {
+    const Opcode op{handle.IsImmediate() ? Opcode::BoundImageQuerySamples
+                                         : Opcode::BindlessImageQuerySamples};
+    return Inst<U32>(op, handle);
 }
 
 Value IREmitter::ImageQueryLod(const Value& handle, const Value& coords, TextureInstInfo info) {

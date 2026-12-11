@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdint>
+
 #include "yuzu_common/logging/log.h"
 #include "frontend/emu_window.h"
 #include "yuzu_video_core/vulkan_common/vulkan_surface.h"
@@ -19,7 +21,7 @@ vk::SurfaceKHR CreateSurface(
         const HWND hWnd = static_cast<HWND>(window_info.render_surface);
         const VkWin32SurfaceCreateInfoKHR win32_ci{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
                                                    nullptr, 0, nullptr, hWnd};
-        const auto vkCreateWin32SurfaceKHR = reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(
+        const PFN_vkCreateWin32SurfaceKHR vkCreateWin32SurfaceKHR = reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(
             dld.vkGetInstanceProcAddr(*instance, "vkCreateWin32SurfaceKHR"));
         if (!vkCreateWin32SurfaceKHR ||
             vkCreateWin32SurfaceKHR(*instance, &win32_ci, nullptr, &unsafe_surface) != VK_SUCCESS) {
@@ -39,7 +41,7 @@ vk::SurfaceKHR CreateSurface(
             .flags = 0,
             .pLayer = static_cast<const CAMetalLayer*>(window_info.render_surface),
         };
-        const auto vkCreateMetalSurfaceEXT = reinterpret_cast<PFN_vkCreateMetalSurfaceEXT>(
+        const PFN_vkCreateMetalSurfaceEXT vkCreateMetalSurfaceEXT = reinterpret_cast<PFN_vkCreateMetalSurfaceEXT>(
             dld.vkGetInstanceProcAddr(*instance, "vkCreateMetalSurfaceEXT"));
         if (!vkCreateMetalSurfaceEXT ||
             vkCreateMetalSurfaceEXT(*instance, &macos_ci, nullptr, &unsafe_surface) != VK_SUCCESS) {
@@ -52,7 +54,7 @@ vk::SurfaceKHR CreateSurface(
         const VkAndroidSurfaceCreateInfoKHR android_ci{
             VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, nullptr, 0,
             reinterpret_cast<ANativeWindow*>(window_info.render_surface)};
-        const auto vkCreateAndroidSurfaceKHR = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(
+        const PFN_vkCreateAndroidSurfaceKHR vkCreateAndroidSurfaceKHR = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(
             dld.vkGetInstanceProcAddr(*instance, "vkCreateAndroidSurfaceKHR"));
         if (!vkCreateAndroidSurfaceKHR ||
             vkCreateAndroidSurfaceKHR(*instance, &android_ci, nullptr, &unsafe_surface) !=
@@ -67,12 +69,35 @@ vk::SurfaceKHR CreateSurface(
             VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR, nullptr, 0,
             static_cast<wl_display*>(window_info.display_connection),
             static_cast<wl_surface*>(window_info.render_surface)};
-        const auto vkCreateWaylandSurfaceKHR = reinterpret_cast<PFN_vkCreateWaylandSurfaceKHR>(
+        const PFN_vkCreateWaylandSurfaceKHR vkCreateWaylandSurfaceKHR = reinterpret_cast<PFN_vkCreateWaylandSurfaceKHR>(
             dld.vkGetInstanceProcAddr(*instance, "vkCreateWaylandSurfaceKHR"));
         if (!vkCreateWaylandSurfaceKHR ||
             vkCreateWaylandSurfaceKHR(*instance, &wayland_ci, nullptr, &unsafe_surface) !=
                 VK_SUCCESS) {
             LOG_ERROR(Render_Vulkan, "Failed to initialize Wayland surface");
+            throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+        }
+    }
+    if (window_info.type == Core::Frontend::WindowSystemType::X11) {
+        // VkXlibSurfaceCreateInfoKHR without the Xlib headers.
+        struct XlibSurfaceCreateInfo {
+            VkStructureType sType;
+            const void* pNext;
+            VkFlags flags;
+            void* dpy;
+            unsigned long window;
+        };
+        using CreateXlibSurface = VkResult(VKAPI_PTR*)(VkInstance, const XlibSurfaceCreateInfo*,
+                                                       const VkAllocationCallbacks*, VkSurfaceKHR*);
+        const XlibSurfaceCreateInfo xlib_ci{
+            VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR, nullptr, 0,
+            window_info.display_connection,
+            static_cast<unsigned long>(reinterpret_cast<uintptr_t>(window_info.render_surface))};
+        const CreateXlibSurface vkCreateXlibSurfaceKHR = reinterpret_cast<CreateXlibSurface>(
+            dld.vkGetInstanceProcAddr(*instance, "vkCreateXlibSurfaceKHR"));
+        if (!vkCreateXlibSurfaceKHR || xlib_ci.dpy == nullptr || xlib_ci.window == 0 ||
+            vkCreateXlibSurfaceKHR(*instance, &xlib_ci, nullptr, &unsafe_surface) != VK_SUCCESS) {
+            LOG_ERROR(Render_Vulkan, "Failed to initialize Xlib surface");
             throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
         }
     }

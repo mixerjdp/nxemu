@@ -32,7 +32,7 @@ NSP::NSP(VirtualFile file_, uint64_t title_id_, std::size_t program_index_, uint
         return;
     }
 
-    const auto files = pfs->GetFiles();
+    const std::vector<VirtualFile> files = pfs->GetFiles();
     if (IsDirectoryExeFS(pfs))
     {
         extracted = true;
@@ -61,7 +61,7 @@ LoaderResultStatus NSP::GetProgramStatus() const
         return LoaderResultStatus::Success;
     }
 
-    const auto iter = program_status.find(GetProgramTitleID());
+    const std::map<uint64_t, LoaderResultStatus>::const_iterator iter = program_status.find(GetProgramTitleID());
     if (iter == program_status.end())
     {
         return LoaderResultStatus::ErrorNSPMissingProgramNCA;    
@@ -76,7 +76,7 @@ uint64_t NSP::GetProgramTitleID() const
         return GetExtractedTitleID() + program_index;
     }
 
-    auto program_id = expected_program_id;
+    uint64_t program_id = expected_program_id;
     if (program_id == 0)
     {
         if (!program_status.empty())
@@ -91,8 +91,8 @@ uint64_t NSP::GetProgramTitleID() const
         return program_id;
     }
 
-    const auto ids = GetProgramTitleIDs();
-    const auto iter = std::find_if(ids.begin(), ids.end(), [](uint64_t tid) { return (tid & 0x800) == 0; });
+    const std::vector<uint64_t> ids = GetProgramTitleIDs();
+    const std::vector<uint64_t>::const_iterator iter = std::find_if(ids.begin(), ids.end(), [](uint64_t tid) { return (tid & 0x800) == 0; });
     return iter == ids.end() ? 0 : *iter;
 }
 
@@ -125,6 +125,12 @@ std::vector<uint64_t> NSP::GetProgramTitleIDs() const
     return out;
 }
 
+u32 NSP::GetTitleVersion(uint64_t title_id) const
+{
+    const std::map<uint64_t, u32>::const_iterator it = title_versions.find(title_id);
+    return it == title_versions.end() ? 0 : it->second;
+}
+
 bool NSP::IsExtractedType() const
 {
     return extracted;
@@ -147,9 +153,9 @@ std::vector<std::shared_ptr<NCA>> NSP::GetNCAsCollapsed() const
         LOG_WARNING(Service_FS, "called on an NSP that is of type extracted.");    
     }
     std::vector<std::shared_ptr<NCA>> out;
-    for (const auto & map : ncas)
+    for (const NcaCollection::value_type & map : ncas)
     {
-        for (const auto & inner_map : map.second)
+        for (const TitleNcaMap::value_type & inner_map : map.second)
             out.push_back(inner_map.second);
     }
     return out;
@@ -160,15 +166,15 @@ std::multimap<uint64_t, std::shared_ptr<NCA>> NSP::GetNCAsByTitleID() const
     if (extracted)
         LOG_WARNING(Service_FS, "called on an NSP that is of type extracted.");
     std::multimap<uint64_t, std::shared_ptr<NCA>> out;
-    for (const auto & map : ncas)
+    for (const NcaCollection::value_type & map : ncas)
     {
-        for (const auto & inner_map : map.second)
+        for (const TitleNcaMap::value_type & inner_map : map.second)
             out.emplace(map.first, inner_map.second);
     }
     return out;
 }
 
-std::map<uint64_t, std::map<std::pair<LoaderTitleType, LoaderContentRecordType>, std::shared_ptr<NCA>>> NSP::GetNCAs() const
+NSP::NcaCollection NSP::GetNCAs() const
 {
     return ncas;
 }
@@ -180,13 +186,13 @@ std::shared_ptr<NCA> NSP::GetNCA(uint64_t title_id, LoaderContentRecordType type
         LOG_WARNING(Service_FS, "called on an NSP that is of type extracted.");
     }
 
-    const auto title_id_iter = ncas.find(title_id);
+    const NcaCollection::const_iterator title_id_iter = ncas.find(title_id);
     if (title_id_iter == ncas.end())
     {
         return nullptr;
     }
 
-    const auto type_iter = title_id_iter->second.find({title_type, type});
+    const TitleNcaMap::const_iterator type_iter = title_id_iter->second.find({title_type, type});
     if (type_iter == title_id_iter->second.end())
     {
         return nullptr;
@@ -200,7 +206,7 @@ VirtualFile NSP::GetNCAFile(uint64_t title_id, LoaderContentRecordType type, Loa
     {
         LOG_WARNING(Service_FS, "called on an NSP that is of type extracted.");
     }
-    const auto nca = GetNCA(title_id, type, title_type);
+    const std::shared_ptr<NCA> nca = GetNCA(title_id, type, title_type);
     if (nca != nullptr)
     {
         return nca->BaseFile();
@@ -232,7 +238,7 @@ void NSP::InitializeExeFSAndRomFS(const std::vector<VirtualFile> & files)
 {
     exefs = pfs;
 
-    const auto iter = std::find_if(files.begin(), files.end(), [](const VirtualFile & entry) {
+    const std::vector<VirtualFile>::const_iterator iter = std::find_if(files.begin(), files.end(), [](const VirtualFile & entry) {
         return entry->GetName().rfind(".romfs") != std::string::npos;
     });
 
@@ -246,7 +252,7 @@ void NSP::InitializeExeFSAndRomFS(const std::vector<VirtualFile> & files)
 
 void NSP::ReadNCAs(const std::vector<VirtualFile> & files)
 {
-    for (const auto & outer_file : files)
+    for (const VirtualFile & outer_file : files)
     {
         if (outer_file->GetName().size() < 9 ||
             outer_file->GetName().substr(outer_file->GetName().size() - 9) != ".cnmt.nca")
@@ -254,20 +260,33 @@ void NSP::ReadNCAs(const std::vector<VirtualFile> & files)
             continue;
         }
 
-        const auto nca = std::make_shared<NCA>(outer_file);
+        const std::shared_ptr<NCA> nca = std::make_shared<NCA>(outer_file);
+        // Preserve key errors, but keep upstream's tolerance of unrelated damaged
+        // metadata. Never query an uninitialized NCA reader for a title ID.
         if (nca->GetStatus() != LoaderResultStatus::Success)
         {
-            status = nca->GetStatus();
-            return;
+            switch (nca->GetStatus())
+            {
+            case LoaderResultStatus::ErrorMissingProductionKeyFile:
+            case LoaderResultStatus::ErrorMissingHeaderKey:
+            case LoaderResultStatus::ErrorIncorrectHeaderKey:
+            case LoaderResultStatus::ErrorMissingTitlekey:
+            case LoaderResultStatus::ErrorMissingTitlekek:
+            case LoaderResultStatus::ErrorMissingKeyAreaKey:
+                status = nca->GetStatus();
+                return;
+            default:
+                continue;
+            }
         }
         if (nca->GetSubdirectories().empty())
         {
             continue;
         }
 
-        const auto section0 = nca->GetSubdirectories()[0];
+        const VirtualDir section0 = nca->GetSubdirectories()[0];
 
-        for (const auto & inner_file : section0->GetFiles())
+        for (const VirtualFile & inner_file : section0->GetFiles())
         {
             if (inner_file->GetExtension() != "cnmt")
             {
@@ -283,12 +302,13 @@ void NSP::ReadNCAs(const std::vector<VirtualFile> & files)
                 continue;
             }
 
+            title_versions[cnmt.GetTitleID()] = cnmt.GetTitleVersion();
             ncas[cnmt.GetTitleID()][{cnmt.GetType(), LoaderContentRecordType::Meta}] = nca;
 
-            for (const auto & rec : cnmt.GetContentRecords())
+            for (const ContentRecord & rec : cnmt.GetContentRecords())
             {
-                const auto id_string = Common::HexToString(rec.nca_id, false);
-                auto next_file = pfs->GetFile(fmt::format("{}.nca", id_string));
+                const std::string id_string = Common::HexToString(rec.nca_id, false);
+                VirtualFile next_file = pfs->GetFile(fmt::format("{}.nca", id_string));
 
                 if (next_file == nullptr)
                 {
@@ -300,7 +320,14 @@ void NSP::ReadNCAs(const std::vector<VirtualFile> & files)
                     continue;
                 }
 
-                auto next_nca = std::make_shared<NCA>(std::move(next_file));
+                std::shared_ptr<NCA> next_nca = std::make_shared<NCA>(std::move(next_file));
+
+                if (next_nca->GetStatus() == LoaderResultStatus::ErrorBadNCAHeader &&
+                    !next_nca->HasRomFSSectionReadFailure())
+                {
+                    LOG_WARNING(Service_FS, "NCA {} has an invalid header", id_string);
+                    continue;
+                }
 
                 if (rec.type == LoaderContentRecordType::Program)
                 {
@@ -311,8 +338,15 @@ void NSP::ReadNCAs(const std::vector<VirtualFile> & files)
                     program_ids.insert(id & 0xFFFFFFFFFFFFF000);
                 }
 
+                // Retain a program whose filesystem could not be opened so the
+                // loader can try the installed update's standalone ExeFS.
+                const bool may_use_update_exefs =
+                    next_nca->HasRomFSSectionReadFailure() &&
+                    next_nca->GetType() == NCAContentType::Program &&
+                    next_nca->GetExeFS() == nullptr;
                 if (next_nca->GetStatus() != LoaderResultStatus::Success &&
-                    next_nca->GetStatus() != LoaderResultStatus::ErrorMissingBKTRBaseRomFS)
+                    next_nca->GetStatus() != LoaderResultStatus::ErrorMissingBKTRBaseRomFS &&
+                    !may_use_update_exefs)
                 {
                     continue;
                 }
@@ -334,7 +368,7 @@ void NSP::ReadNCAs(const std::vector<VirtualFile> & files)
                         // Containers can carry several update NCAs for one title and type
                         // (for example Bayonetta Origins inside Bayonetta 3); keep the
                         // first program NCA instead of letting a later one overwrite it.
-                        auto & target_map = ncas[cnmt.GetTitleID()];
+                        TitleNcaMap & target_map = ncas[cnmt.GetTitleID()];
                         const auto key = std::make_pair(cnmt.GetType(), rec.type);
                         if (rec.type == LoaderContentRecordType::Program && target_map.count(key) != 0)
                         {

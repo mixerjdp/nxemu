@@ -146,6 +146,7 @@ enum class LoaderFileType {
     NAX,
     KIP,
     DeconstructedRomDirectory,
+    NX,
 };
 
 struct ContentProviderEntry
@@ -353,6 +354,7 @@ nxinterface IRomInfo
     virtual IFileSysNACP * GetControlMetadata() = 0;
     virtual IVirtualFile * ReadManualRomFS() = 0;
     virtual void Release() = 0;
+    virtual LoaderResultStatus ReadOriginalIcon(uint8_t * buffer, uint32_t * bufferSize) = 0;
 };
 
 enum class FirmwareInstallStage : uint32_t
@@ -371,6 +373,8 @@ enum class FirmwareInstallStatus : uint32_t
     StorageUnavailable,
     CopyFailed,
     ReplaceFailed,
+    // The package holds firmware NCAs whose headers are still encrypted.
+    Encrypted,
 };
 
 nxinterface IFirmwareInstallObserver
@@ -403,6 +407,14 @@ struct ActiveProgramContent
     char update_version[128]{};
     char code_mods[65]{}; // hash of the enabled ExeFS patches and cheats, empty without any
 };
+
+namespace ApplicationControlData {
+
+inline constexpr uint32_t NacpSize = 0x4000;
+inline constexpr uint32_t MaxIconSize = 0x20000;
+inline constexpr uint32_t MaxSize = NacpSize + MaxIconSize;
+
+} // namespace ApplicationControlData
 
 nxinterface ISystemloader
 {
@@ -438,7 +450,12 @@ nxinterface ISystemloader
     // Backing-file traffic on this thread; internal cache hits perform no backing I/O.
     virtual void GetBackingReadTraffic(StorageReadTraffic* out) const = 0;
     virtual bool GetActiveProgramContent(uint64_t program_id, ActiveProgramContent & out) = 0;
+    virtual bool ReloadCheats() = 0;
+    // Switches one cheat of the running game and saves the choice for its build
+    virtual bool SetCheatEnabled(uint32_t id, bool enabled) = 0;
 };
 
 EXPORT ISystemloader * CALL CreateSystemLoader(ISystemModules & modules);
 EXPORT void CALL DestroySystemLoader(ISystemloader * systemloader);
+// Optional loader export. Returns only cached metadata and never opens the game.
+EXPORT IRomInfo * CALL CachedGameInfo(const char * utf8Path);

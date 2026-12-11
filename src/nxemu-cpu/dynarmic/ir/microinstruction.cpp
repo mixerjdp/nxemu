@@ -159,6 +159,7 @@ bool Inst::ReadsFromCPSR() const {
     case Opcode::A32UpdateUpperLocationDescriptor:
     case Opcode::A64GetCFlag:
     case Opcode::A64GetNZCVRaw:
+    case Opcode::A64SideExit:
     case Opcode::ConditionalSelect32:
     case Opcode::ConditionalSelect64:
     case Opcode::ConditionalSelectNZCV:
@@ -183,6 +184,7 @@ bool Inst::WritesToCPSR() const {
     case Opcode::A32UpdateUpperLocationDescriptor:
     case Opcode::A64SetNZCVRaw:
     case Opcode::A64SetNZCV:
+    case Opcode::A64SetNZCVAtExits:
         return true;
 
     default:
@@ -232,6 +234,7 @@ bool Inst::WritesToCoreRegister() const {
     case Opcode::A64SetQ:
     case Opcode::A64SetSP:
     case Opcode::A64SetPC:
+    case Opcode::A64SetRegAtExits:
         return true;
 
     default:
@@ -297,6 +300,15 @@ bool Inst::ReadsFromAndWritesToFPSRCumulativeExceptionBits() const {
     case Opcode::FPDiv64:
     case Opcode::FPMax32:
     case Opcode::FPMax64:
+    // These raise exceptions too. Left out, dead code elimination dropped their flags
+    case Opcode::FPMulX32:
+    case Opcode::FPMulX64:
+    case Opcode::FPDoubleToFixedS16:
+    case Opcode::FPDoubleToFixedU16:
+    case Opcode::FPHalfToFixedS16:
+    case Opcode::FPHalfToFixedU16:
+    case Opcode::FPSingleToFixedS16:
+    case Opcode::FPSingleToFixedU16:
     case Opcode::FPMaxNumeric32:
     case Opcode::FPMaxNumeric64:
     case Opcode::FPMin32:
@@ -363,6 +375,20 @@ bool Inst::ReadsFromAndWritesToFPSRCumulativeExceptionBits() const {
     case Opcode::FPVectorAdd64:
     case Opcode::FPVectorDiv32:
     case Opcode::FPVectorDiv64:
+    // These raise exceptions too. Left out, dead code elimination dropped their flags (an FMIN
+    // whose result a load overwrote lost IOC)
+    case Opcode::FPVectorFromHalf32:
+    case Opcode::FPVectorMax32:
+    case Opcode::FPVectorMax64:
+    case Opcode::FPVectorMaxNumeric32:
+    case Opcode::FPVectorMaxNumeric64:
+    case Opcode::FPVectorMin32:
+    case Opcode::FPVectorMin64:
+    case Opcode::FPVectorMinNumeric32:
+    case Opcode::FPVectorMinNumeric64:
+    case Opcode::FPVectorMulX32:
+    case Opcode::FPVectorMulX64:
+    case Opcode::FPVectorToHalf32:
     case Opcode::FPVectorEqual16:
     case Opcode::FPVectorEqual32:
     case Opcode::FPVectorEqual64:
@@ -543,6 +569,7 @@ bool Inst::IsSetCheckBitOperation() const {
 
 bool Inst::MayHaveSideEffects() const {
     return op == Opcode::PushRSB
+        || op == Opcode::A64SideExit
         || op == Opcode::CallHostFunction
         || op == Opcode::A64DataCacheOperationRaised
         || op == Opcode::A64InstructionCacheOperationRaised

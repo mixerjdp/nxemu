@@ -1,7 +1,9 @@
 #include "loading_screen.h"
+#include "load_stage.h"
 #include <RmlUi/Core/Element.h>
 #include <RmlUi/Core/StringUtilities.h>
 #include <algorithm>
+#include <optional>
 #include <nxemu-core/settings/identifiers.h>
 #include <nxemu-core/settings/settings.h>
 #include <nxemu/ui/host/ui_renderer.h>
@@ -10,19 +12,17 @@
 
 namespace
 {
-enum class LoadStage
-{
-    Game = 0,
-    Shaders = 1,
-    Launch = 2,
-    ReadProfile = 3,
-    ImportProfile = 4,
-    BuildProfile = 5,
-};
-
 constexpr int kIndeterminate = -1;
 constexpr const char * kUnnamed = TrMark("Loading");
 constexpr const char * kOpening = TrMark("Opening the game...");
+// The game starts with the shaders it uses first, in the order it first used them: the button
+// comes once that many are ready (a quarter of a smaller cache), so the start does not stutter.
+constexpr int kContinueAfter = 512;
+// Shaders compiled before reload in a second or two: the button only comes for a build that takes longer.
+// After a short look at its pace, the build's whole time is projected; a long one shows the button at once,
+// grey until the first shaders are ready.
+constexpr auto kPaceLook = std::chrono::milliseconds(500);
+constexpr auto kOfferFrom = std::chrono::seconds(5);
 } // namespace
 
 LoadingScreen::LoadingScreen(Rml::Element * panel, UiRenderer & renderer) :
@@ -53,17 +53,25 @@ void LoadingScreen::Reset()
     m_images.clear();
     m_title.clear();
     m_hasGame = false;
+    m_canContinue = false;
+    m_continueRequested = false;
+    m_buildStart.reset();
+    m_offerContinue = false;
     m_timeEstimate.Reset();
     SetText("loading-hint", "");
     SetText("loading-eta", "");
 }
 
-void LoadingScreen::Announce(const std::string & title, const std::string & iconSource)
+void LoadingScreen::Announce(const std::string & title, const std::string & iconSource, std::vector<uint8_t> cachedIcon)
 {
     Reset();
     m_title = title;
     m_announcedTick = SettingsStore::GetInstance().GetInt(NXCoreSetting::DiskCacheLoadTick);
-    if (Rml::Element * image = m_panel->GetElementById("loading-icon"); image != nullptr && !iconSource.empty())
+    if (iconSource.empty())
+    {
+        SetImage("loading-icon", std::move(cachedIcon));
+    }
+    else if (Rml::Element * image = m_panel->GetElementById("loading-icon"))
     {
         image->SetAttribute("src", iconSource);
         image->SetClass("shown", true);
@@ -71,6 +79,18 @@ void LoadingScreen::Announce(const std::string & title, const std::string & icon
     SetText("loading-title", m_title.empty() ? Tr(kUnnamed) : m_title);
     SetStatus(Tr(kOpening));
     SetProgress(kIndeterminate);
+}
+
+bool LoadingScreen::KeepLibraryIcon(const std::string & iconSource)
+{
+    const Rml::Element * icon = m_panel->GetElementById("loading-icon");
+    if (icon == nullptr || icon->GetAttribute<Rml::String>("src", "") != iconSource)
+    {
+        return false;
+    }
+    // The scan replaced its copy of the artwork. Release this one when the loading screen resets.
+    m_images.push_back(iconSource);
+    return true;
 }
 
 void LoadingScreen::SetGame(IRomInfo & info)
@@ -97,34 +117,87 @@ void LoadingScreen::Update()
     const LoadStage stage = reported ? static_cast<LoadStage>(settings.GetInt(NXCoreSetting::DiskCacheLoadStage)) : LoadStage::Game;
     const int current = settings.GetInt(NXCoreSetting::DiskCacheLoadCurrent);
     const int total = settings.GetInt(NXCoreSetting::DiskCacheLoadTotal);
-    const bool compiling = stage == LoadStage::Shaders || stage == LoadStage::BuildProfile;
-    SetText("loading-hint", compiling ?
-        Tr("This may take a few minutes. Compiled shaders are cached to speed up future launches.") : "");
+    const bool compiling = (stage == LoadStage::Shaders || stage == LoadStage::BuildProfile) && total > 0 && current < total;
+    SetText("loading-hint", settings.GetBool(NXCoreSetting::ShaderRecordingOff) ? Tr("Shaders are not recorded while mods or cheats are active.") : "");
     std::string remaining;
+    std::optional<long long> secondsLeft;
     if (compiling)
     {
         const auto estimate = m_timeEstimate.Update(static_cast<int>(stage), current, total);
         if (estimate)
         {
-            const auto seconds = estimate->count();
+            secondsLeft = estimate->count();
+            const auto seconds = *secondsLeft;
             if (seconds < 60)
                 remaining = Tr("About %1 s remaining", {std::to_string(5 * ((seconds + 4) / 5))});
             else
                 remaining = Tr("About %1 min remaining", {std::to_string((seconds + 59) / 60)});
         }
-        else if (total > 0 && current < total)
+        else
             remaining = Tr("Estimating time remaining...");
-        else if (total > 0 && current >= total)
-            remaining = Tr("Finishing shader preparation...");
     }
     else m_timeEstimate.Reset();
-    SetText("loading-eta", remaining);
+    SetText("loading-eta", remaining.empty() ? remaining : "·  " + remaining);
+    // The button sends the rest of a long shader build to the background. Shaders already compiled reload
+    // in a second or two: then it never shows. Once offered it stays until the build ends.
+    const bool building = stage == LoadStage::Shaders && total > 0 && current < total;
+    if (!building)
+    {
+        m_buildStart.reset();
+        m_offerContinue = false;
+    }
+    else if (!m_buildStart)
+    {
+        m_buildStart = std::chrono::steady_clock::now();
+        m_buildStartCount = current;
+    }
+    else if (!m_offerContinue)
+    {
+        const auto elapsed = std::chrono::steady_clock::now() - *m_buildStart;
+        const int built = current - m_buildStartCount;
+        if (elapsed >= kOfferFrom)
+        {
+            m_offerContinue = true;
+        }
+        else if (elapsed >= kPaceLook && built > 0 && total > m_buildStartCount)
+        {
+            const double completed = static_cast<double>(built) / (total - m_buildStartCount);
+            m_offerContinue = elapsed >= kOfferFrom * completed;
+        }
+    }
+    const int continueAfter = std::clamp(total / 4, 1, kContinueAfter);
+    m_canContinue = building && m_offerContinue && current >= continueAfter;
+    if (Rml::Element * button = m_panel->GetElementById("loading-continue"))
+    {
+        button->SetClass("enabled", m_canContinue && !m_continueRequested);
+    }
+    // Out of sight the button keeps its place, so the box does not move
+    if (Rml::Element * actions = m_panel->QuerySelector(".loading-actions"))
+    {
+        actions->SetClass("shown", m_continueRequested || (building && m_offerContinue));
+    }
+    std::string action = Tr("Play now, finish in the background");
+    if (m_continueRequested)
+        action = Tr("Starting the game...");
+    else if (building && current < continueAfter)
+    {
+        // The time to the button, at the pace of the whole estimate.
+        if (secondsLeft && total > current)
+        {
+            const long long seconds = std::max(1LL, *secondsLeft * (continueAfter - current) / (total - current));
+            action = seconds < 60 ? Tr("Wait %1 s to play now", {std::to_string(5 * ((seconds + 4) / 5))})
+                                  : Tr("Wait %1 min to play now", {std::to_string((seconds + 59) / 60)});
+        }
+        else
+            action = Tr("Preparing the first shaders...");
+    }
+    SetText("loading-continue", action);
     if (stage == LoadStage::Shaders || stage == LoadStage::ReadProfile ||
         stage == LoadStage::ImportProfile || stage == LoadStage::BuildProfile)
     {
-        const char* label = stage == LoadStage::ReadProfile ? TrMark("Reading and verifying NXShader") :
-                            stage == LoadStage::ImportProfile ? TrMark("Importing NXShader") :
-                            stage == LoadStage::BuildProfile ? TrMark("Compiling NXShader") : TrMark("Preparing shaders");
+        const char* label = stage == LoadStage::ReadProfile ? TrMark("Reading and verifying shaders") :
+                            stage == LoadStage::ImportProfile ? TrMark("Importing shaders") :
+                            stage == LoadStage::BuildProfile ? TrMark("Compiling imported shaders") : TrMark("Preparing shaders");
         SetStatus(Tr(label), total > 0 ? std::to_string(std::clamp(current, 0, total)) + " / " + std::to_string(total) : "");
         SetProgress(total > 0 ? static_cast<int>(100.0 * std::clamp(current, 0, total) / total) : kIndeterminate);
     }
@@ -138,6 +211,17 @@ void LoadingScreen::Update()
         SetStatus(Tr(kOpening));
         SetProgress(kIndeterminate);
     }
+}
+
+bool LoadingScreen::RequestContinue()
+{
+    if (!m_canContinue || m_continueRequested)
+    {
+        return false;
+    }
+    m_continueRequested = true;
+    Update();
+    return true;
 }
 
 void LoadingScreen::SetImage(const char * id, std::vector<uint8_t> encoded)

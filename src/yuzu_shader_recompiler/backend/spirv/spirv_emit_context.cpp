@@ -312,6 +312,60 @@ void DefineConstBuffers(EmitContext& ctx, const Info& info, Id UniformDefinition
     }
 }
 
+bool IsStorageWrite(IR::Opcode opcode) {
+    switch (opcode) {
+    case IR::Opcode::WriteStorageU8:
+    case IR::Opcode::WriteStorageS8:
+    case IR::Opcode::WriteStorageU16:
+    case IR::Opcode::WriteStorageS16:
+    case IR::Opcode::WriteStorage32:
+    case IR::Opcode::WriteStorage64:
+    case IR::Opcode::WriteStorage128:
+    case IR::Opcode::StorageAtomicIAdd32:
+    case IR::Opcode::StorageAtomicSMin32:
+    case IR::Opcode::StorageAtomicUMin32:
+    case IR::Opcode::StorageAtomicSMax32:
+    case IR::Opcode::StorageAtomicUMax32:
+    case IR::Opcode::StorageAtomicInc32:
+    case IR::Opcode::StorageAtomicDec32:
+    case IR::Opcode::StorageAtomicAnd32:
+    case IR::Opcode::StorageAtomicOr32:
+    case IR::Opcode::StorageAtomicXor32:
+    case IR::Opcode::StorageAtomicExchange32:
+    case IR::Opcode::StorageAtomicCompareExchange32:
+    case IR::Opcode::StorageAtomicIAdd64:
+    case IR::Opcode::StorageAtomicSMin64:
+    case IR::Opcode::StorageAtomicUMin64:
+    case IR::Opcode::StorageAtomicSMax64:
+    case IR::Opcode::StorageAtomicUMax64:
+    case IR::Opcode::StorageAtomicAnd64:
+    case IR::Opcode::StorageAtomicOr64:
+    case IR::Opcode::StorageAtomicXor64:
+    case IR::Opcode::StorageAtomicExchange64:
+    case IR::Opcode::StorageAtomicCompareExchange64:
+    case IR::Opcode::StorageAtomicIAdd32x2:
+    case IR::Opcode::StorageAtomicSMin32x2:
+    case IR::Opcode::StorageAtomicUMin32x2:
+    case IR::Opcode::StorageAtomicSMax32x2:
+    case IR::Opcode::StorageAtomicUMax32x2:
+    case IR::Opcode::StorageAtomicAnd32x2:
+    case IR::Opcode::StorageAtomicOr32x2:
+    case IR::Opcode::StorageAtomicXor32x2:
+    case IR::Opcode::StorageAtomicExchange32x2:
+    case IR::Opcode::StorageAtomicCompareExchange32x2:
+    case IR::Opcode::StorageAtomicAddF32:
+    case IR::Opcode::StorageAtomicAddF16x2:
+    case IR::Opcode::StorageAtomicAddF32x2:
+    case IR::Opcode::StorageAtomicMinF16x2:
+    case IR::Opcode::StorageAtomicMinF32x2:
+    case IR::Opcode::StorageAtomicMaxF16x2:
+    case IR::Opcode::StorageAtomicMaxF32x2:
+        return true;
+    default:
+        return false;
+    }
+}
+
 void DefineSsbos(EmitContext& ctx, StorageTypeDefinition& type_def,
                  Id StorageDefinitions::*member_type, const Info& info, u32 binding, Id type,
                  u32 stride) {
@@ -332,6 +386,10 @@ void DefineSsbos(EmitContext& ctx, StorageTypeDefinition& type_def,
         ctx.Decorate(id, spv::Decoration::Binding, binding);
         ctx.Decorate(id, spv::Decoration::DescriptorSet, 0U);
         ctx.Name(id, fmt::format("ssbo{}", index));
+        if (ctx.ssbo_read_only[index]) {
+            // Lets the driver read it through its read-only caches
+            ctx.Decorate(id, spv::Decoration::NonWritable);
+        }
         if (ctx.profile.supported_spirv >= 0x00010400) {
             ctx.interfaces.push_back(id);
         }
@@ -412,7 +470,7 @@ Id CasLoop(EmitContext& ctx, Operation operation, Id array_pointer, Id element_p
     const Id word_pointer{is_struct ? ctx.OpAccessChain(element_pointer, base, zero, index)
                                     : ctx.OpAccessChain(element_pointer, base, index)};
     if (value_type.value == ctx.F32[2].value) {
-        const Id u32_value{ctx.OpLoad(ctx.U32[1], word_pointer)};
+        const Id u32_value{ctx.OpAtomicLoad(ctx.U32[1], word_pointer, scope_id, zero)};
         const Id value{ctx.OpUnpackHalf2x16(ctx.F32[2], u32_value)};
         const Id new_value{ctx.OpFunctionCall(value_type, cas_func, value, op_b)};
         const Id u32_new_value{ctx.OpPackHalf2x16(ctx.U32[1], new_value)};
@@ -424,7 +482,7 @@ Id CasLoop(EmitContext& ctx, Operation operation, Id array_pointer, Id element_p
         ctx.AddLabel(merge_block);
         ctx.OpReturnValue(ctx.OpUnpackHalf2x16(ctx.F32[2], atomic_res));
     } else {
-        const Id value{ctx.OpLoad(memory_type, word_pointer)};
+        const Id value{ctx.OpAtomicLoad(memory_type, word_pointer, scope_id, zero)};
         const bool matching_type{value_type.value == memory_type.value};
         const Id bitcast_value{matching_type ? value : ctx.OpBitcast(value_type, value)};
         const Id cal_res{ctx.OpFunctionCall(value_type, cas_func, bitcast_value, op_b)};
@@ -486,14 +544,14 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
         program.info.storage_buffers_descriptors.size() == 1 &&
         program.info.storage_buffers_descriptors.front().count == 1) {
         std::bitset<Info::MAX_SSBOS> incompatible_buffers;
-        for (const auto* block : program.blocks) {
+        for (const IR::Block* block : program.blocks) {
             for (const IR::Inst& inst : block->Instructions()) {
-                const auto name = IR::NameOf(inst.GetOpcode());
+                const std::string_view name = IR::NameOf(inst.GetOpcode());
                 if (!name.starts_with("LoadStorage") && !name.starts_with("WriteStorage") &&
                     !name.starts_with("StorageAtomic")) {
                     continue;
                 }
-                const auto binding = inst.Arg(0);
+                const IR::Value binding = inst.Arg(0);
                 if (!binding.IsImmediate()) {
                     incompatible_buffers.set();
                     break;
@@ -522,11 +580,38 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     DefineCommonTypes(program.info);
     DefineCommonConstants();
     DefineInterfaces(program);
+    if (profile.has_slow_fragment_no_contraction && stage == Stage::Fragment &&
+        Sirit::ValidId(frag_depth)) {
+        std::vector<const IR::Inst*> worklist;
+        for (const IR::Block* const block : program.blocks) {
+            for (const IR::Inst& inst : block->Instructions()) {
+                if (inst.GetOpcode() == IR::Opcode::SetFragDepth) {
+                    worklist.push_back(&inst);
+                }
+            }
+        }
+        while (!worklist.empty()) {
+            const IR::Inst* const current = worklist.back();
+            worklist.pop_back();
+            const size_t num_args = current->NumArgs();
+            for (size_t i = 0; i < num_args; ++i) {
+                const IR::Value arg = current->Arg(i);
+                if (arg.IsImmediate()) {
+                    continue;
+                }
+                const IR::Inst* const producer = arg.InstRecursive();
+                if (producer != nullptr && frag_depth_ops.insert(producer).second) {
+                    worklist.push_back(producer);
+                }
+            }
+        }
+    }
     DefineLocalMemory(program);
     DefineSharedMemory(program);
     DefineSharedMemoryFunctions(program);
     DefineConstantBuffers(program.info, uniform_binding);
     DefineConstantBufferIndirectFunctions(program.info);
+    FindReadOnlyStorageBuffers(program);
     DefineStorageBuffers(program.info, storage_binding);
     DefineTextureBuffers(program.info, texture_binding);
     DefineImageBuffers(program.info, image_binding);
@@ -535,7 +620,7 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     DefineImages(program.info, image_binding, bindings.image_scaling_index);
     DefineRuntimeSamplers(program.info, bindings.texture_table);
     if (program.info.runtime_image_write_mask_words != 0) {
-        const auto storage = spv::StorageClass::StorageBuffer;
+        const spv::StorageClass storage = spv::StorageClass::StorageBuffer;
         const Id array = TypeArray(U32[1], Const(program.info.runtime_image_write_mask_words));
         Decorate(array, spv::Decoration::ArrayStride, 4U);
         const Id block = TypeStruct(array);
@@ -553,9 +638,10 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     DefineWriteTrackingBitmap(program.info, storage_binding);
     DefineInputAttachments(program.info, texture_binding);
     DefineAttributeMemAccess(program.info);
-    DefineWriteStorageCasLoopFunction(program.info);
-    DefineGlobalMemoryFunctions(program);
+    DefineWriteStorageCasLoopFunction(program);
+    // The global memory functions read the pointer windows from the rescaling push constants
     DefineRescalingInput(program.info);
+    DefineGlobalMemoryFunctions(program);
     DefineWriteTrackingFunction(program.info);
     DefineRenderArea(program.info);
 }
@@ -667,10 +753,13 @@ void EmitContext::DefineInterfaces(const IR::Program& program) {
 }
 
 void EmitContext::DefineLocalMemory(const IR::Program& program) {
-    if (program.local_memory_size == 0) {
+    // Only shaders that access local memory get the array: a header can declare a size that
+    // is never used, and a large private array costs registers or spills on every thread.
+    if (!program.info.uses_local_memory) {
         return;
     }
-    const u32 num_elements{Common::DivCeil(program.local_memory_size, 4U)};
+    // An access with a declared size of zero still needs a valid array to index
+    const u32 num_elements{std::max(Common::DivCeil(program.local_memory_size, 4U), 1U)};
     // Sirit interns types. A signed length keeps this Private array distinct from the
     // Workgroup array with the same size, which carries an explicit ArrayStride layout.
     const Id type{TypeArray(U32[1], SConst(static_cast<s32>(num_elements)))};
@@ -758,7 +847,7 @@ void EmitContext::DefineSharedMemory(const IR::Program& program) {
 
         AddLabel(continue_block);
         const Id word_pointer{OpAccessChain(shared_u32, shared_memory_u32, word_offset)};
-        const Id old_value{OpLoad(U32[1], word_pointer)};
+        const Id old_value{OpAtomicLoad(U32[1], word_pointer, Const(1U), u32_zero_value)};
         const Id new_value{OpBitFieldInsert(U32[1], old_value, insert_value, bit_offset, count)};
         const Id atomic_res{OpAtomicCompareExchange(U32[1], word_pointer, Const(1U), u32_zero_value,
                                                     u32_zero_value, new_value, old_value)};
@@ -850,7 +939,7 @@ void EmitContext::DefineAttributeMemAccess(const Info& info) {
                 continue;
             }
             AddLabel(labels[label_index]);
-            const auto& generic{input_generics.at(index)};
+            const InputGenericInfo& generic{input_generics.at(index)};
             const Id generic_id{generic.id};
             if (!ValidId(generic_id)) {
                 OpReturnValue(Const(0.0f));
@@ -973,69 +1062,125 @@ void EmitContext::DefineAttributeMemAccess(const Info& info) {
     }
 }
 
-void EmitContext::DefineWriteStorageCasLoopFunction(const Info& info) {
-    if (profile.support_int8 && profile.support_int16) {
+void EmitContext::DefineWriteStorageCasLoopFunction(const IR::Program& program) {
+    const Info& info{program.info};
+    const bool native_8bit = profile.SupportsNativeStorage8Bit();
+    const bool native_16bit = profile.SupportsNativeStorage16Bit();
+    if ((native_8bit || !True(info.used_storage_buffer_types & IR::Type::U8)) &&
+        (native_16bit || !True(info.used_storage_buffer_types & IR::Type::U16))) {
         return;
     }
-    if (!info.uses_int8 && !info.uses_int16) {
+    if (ssbos.empty() || !Sirit::ValidId(storage_types.U32.element)) {
         return;
     }
 
-    AddCapability(spv::Capability::VariablePointersStorageBuffer);
+    // Collect the SSBO bindings that actually issue fallback narrow writes so each helper
+    // accesses its OpVariable directly without passing a StorageBuffer pointer parameter
+    // (avoiding VariablePointersStorageBuffer and SPIRV-Cross MSL element-pointer bugs).
+    boost::container::small_vector<bool, 8> used_bindings(ssbos.size(), false);
+    bool any_used = false;
+    for (const IR::Block* const block : program.blocks) {
+        for (const IR::Inst& inst : *block) {
+            const IR::Opcode op{inst.GetOpcode()};
+            const bool needs_cas =
+                (!native_8bit &&
+                 (op == IR::Opcode::WriteStorageU8 || op == IR::Opcode::WriteStorageS8)) ||
+                (!native_16bit &&
+                 (op == IR::Opcode::WriteStorageU16 || op == IR::Opcode::WriteStorageS16));
+            if (!needs_cas) {
+                continue;
+            }
+            const IR::Value binding{inst.Arg(0)};
+            if (binding.IsImmediate() && binding.U32() < ssbos.size()) {
+                used_bindings[binding.U32()] = true;
+                any_used = true;
+            }
+        }
+    }
+    if (!any_used) {
+        return;
+    }
 
-    const Id ptr_type{TypePointer(spv::StorageClass::StorageBuffer, U32[1])};
-    const Id func_type{TypeFunction(void_id, ptr_type, U32[1], U32[1], U32[1])};
-    const Id func{OpFunction(void_id, spv::FunctionControlMask::MaskNone, func_type)};
-    const Id pointer{OpFunctionParameter(ptr_type)};
-    const Id value{OpFunctionParameter(U32[1])};
-    const Id bit_offset{OpFunctionParameter(U32[1])};
-    const Id bit_count{OpFunctionParameter(U32[1])};
+    write_storage_cas_loop_funcs.resize(ssbos.size());
+    const Id func_type{TypeFunction(void_id, U32[1], U32[1], U32[1], U32[1])};
+    for (size_t binding_idx = 0; binding_idx < ssbos.size(); ++binding_idx) {
+        if (!used_bindings[binding_idx] || !Sirit::ValidId(ssbos[binding_idx].U32)) {
+            continue;
+        }
+        const Id func{OpFunction(void_id, spv::FunctionControlMask::MaskNone, func_type)};
+        const Id index{OpFunctionParameter(U32[1])};
+        const Id value{OpFunctionParameter(U32[1])};
+        const Id bit_offset{OpFunctionParameter(U32[1])};
+        const Id bit_count{OpFunctionParameter(U32[1])};
 
-    AddLabel();
-    const Id scope_device{Const(1u)};
-    const Id ordering_relaxed{u32_zero_value};
-    const Id body_label{OpLabel()};
-    const Id continue_label{OpLabel()};
-    const Id endloop_label{OpLabel()};
-    const Id beginloop_label{OpLabel()};
-    OpBranch(beginloop_label);
+        AddLabel();
+        const Id pointer{OpAccessChain(storage_types.U32.element, ssbos[binding_idx].U32,
+                                       u32_zero_value, index)};
+        const Id scope_device{Const(1u)};
+        const Id ordering_relaxed{u32_zero_value};
+        const Id body_label{OpLabel()};
+        const Id continue_label{OpLabel()};
+        const Id endloop_label{OpLabel()};
+        const Id beginloop_label{OpLabel()};
+        OpBranch(beginloop_label);
 
-    AddLabel(beginloop_label);
-    OpLoopMerge(endloop_label, continue_label, spv::LoopControlMask::MaskNone);
-    OpBranch(body_label);
+        AddLabel(beginloop_label);
+        OpLoopMerge(endloop_label, continue_label, spv::LoopControlMask::MaskNone);
+        OpBranch(body_label);
 
-    AddLabel(body_label);
-    const Id expected_value{OpLoad(U32[1], pointer)};
-    const Id desired_value{OpBitFieldInsert(U32[1], expected_value, value, bit_offset, bit_count)};
-    const Id actual_value{OpAtomicCompareExchange(U32[1], pointer, scope_device, ordering_relaxed,
-                                                  ordering_relaxed, desired_value, expected_value)};
-    const Id store_successful{OpIEqual(U1, expected_value, actual_value)};
-    OpBranchConditional(store_successful, endloop_label, continue_label);
+        AddLabel(body_label);
+        const Id expected_value{OpAtomicLoad(U32[1], pointer, scope_device, ordering_relaxed)};
+        const Id desired_value{
+            OpBitFieldInsert(U32[1], expected_value, value, bit_offset, bit_count)};
+        const Id actual_value{OpAtomicCompareExchange(U32[1], pointer, scope_device,
+                                                      ordering_relaxed, ordering_relaxed,
+                                                      desired_value, expected_value)};
+        const Id store_successful{OpIEqual(U1, expected_value, actual_value)};
+        OpBranchConditional(store_successful, endloop_label, continue_label);
 
-    AddLabel(endloop_label);
-    OpReturn();
+        AddLabel(endloop_label);
+        OpReturn();
 
-    AddLabel(continue_label);
-    OpBranch(beginloop_label);
+        AddLabel(continue_label);
+        OpBranch(beginloop_label);
 
-    OpFunctionEnd();
+        OpFunctionEnd();
 
-    write_storage_cas_loop_func = func;
+        write_storage_cas_loop_funcs[binding_idx] = func;
+    }
 }
 
 void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
     const Info& info{program.info};
-    if (!info.uses_global_memory || !profile.support_int64) {
+    if (!info.uses_global_memory) {
         return;
     }
     // Only compute shaders have shown pathological Metal builds when these helpers are inlined.
-    const auto function_control = profile.avoid_global_memory_helper_inlining &&
+    const spv::FunctionControlMask function_control = profile.avoid_global_memory_helper_inlining &&
                                           stage == Stage::Compute
                                       ? spv::FunctionControlMask::DontInline
                                       : spv::FunctionControlMask::MaskNone;
     using DefPtr = Id StorageDefinitions::*;
     const Id zero{u32_zero_value};
     const bool supports_uniform_aliasing{profile.SupportsUniformBufferDescriptorAliasing()};
+    // Without 64-bit integers, LowerInt64ToInt32 has made every address a pair of 32-bit words
+    const Id address_type{profile.support_int64 ? U64 : U32[2]};
+    const auto low_word{[&](Id pair) { return OpCompositeExtract(U32[1], pair, 0U); }};
+    const auto high_word{[&](Id pair) { return OpCompositeExtract(U32[1], pair, 1U); }};
+    const auto subtract_pairs{[&](Id lhs, Id rhs) {
+        const Id borrow{
+            OpSelect(U32[1], OpULessThan(U1, low_word(lhs), low_word(rhs)), Const(1u), zero)};
+        return OpCompositeConstruct(
+            U32[2], OpISub(U32[1], low_word(lhs), low_word(rhs)),
+            OpISub(U32[1], OpISub(U32[1], high_word(lhs), high_word(rhs)), borrow));
+    }};
+    const auto pair_at_least{[&](Id lhs, Id rhs) {
+        const Id high_greater{OpUGreaterThan(U1, high_word(lhs), high_word(rhs))};
+        const Id high_equal{OpIEqual(U1, high_word(lhs), high_word(rhs))};
+        return OpLogicalOr(U1, high_greater,
+                           OpLogicalAnd(U1, high_equal,
+                                        OpUGreaterThanEqual(U1, low_word(lhs), low_word(rhs))));
+    }};
     const auto define_body{[&](DefPtr ssbo_member, Id addr, Id element_pointer, u32 shift,
                                u32 scalar_components, bool is_write, auto&& callback) {
         AddLabel();
@@ -1044,18 +1189,26 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
             // Indirect reads can also reference explicitly tracked buffers outside
             // the NVN descriptor table. Test every bound guest range at runtime.
             // Writes only reach buffers already known to be written.
-            const auto& ssbo{info.storage_buffers_descriptors[index]};
+            const StorageBufferDescriptor& ssbo{info.storage_buffers_descriptors[index]};
             if (is_write && !ssbo.is_written) {
                 continue;
             }
-            Id unaligned_addr{};
-            Id ssbo_size_pointer{};
+            Id unaligned_pair{};
             Id ssbo_size_word{};
-            if (!supports_uniform_aliasing) {
+            if (ssbo.is_pointer_window) {
+                // The window's base, aligned by the host, and size are in the push constants
+                const Id window{OpLoad(
+                    U32[NUM_POINTER_WINDOW_WORDS],
+                    OpAccessChain(TypePointer(spv::StorageClass::PushConstant,
+                                              U32[NUM_POINTER_WINDOW_WORDS]),
+                                  rescaling_push_constants, Const(pointer_windows_member_index),
+                                  Const(ssbo.cbuf_offset)))};
+                unaligned_pair = OpVectorShuffle(U32[2], window, window, 0U, 1U);
+                ssbo_size_word = OpCompositeExtract(U32[1], window, 2U);
+            } else if (!supports_uniform_aliasing) {
                 // The canonical uniform view has no U32/U32x2 descriptor aliases.
                 const IR::Value cbuf_index{ssbo.cbuf_index};
-                unaligned_addr = OpBitcast(
-                    U64, EmitGetCbufU32x2(*this, cbuf_index, IR::Value{ssbo.cbuf_offset}));
+                unaligned_pair = EmitGetCbufU32x2(*this, cbuf_index, IR::Value{ssbo.cbuf_offset});
                 ssbo_size_word =
                     EmitGetCbufU32(*this, cbuf_index, IR::Value{ssbo.cbuf_offset + 8});
             } else {
@@ -1063,38 +1216,66 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
                 const Id ssbo_size_cbuf_offset{Const(ssbo.cbuf_offset / 4 + 2)};
                 const Id ssbo_addr_pointer{OpAccessChain(
                     uniform_types.U32x2, cbufs[ssbo.cbuf_index].U32x2, zero, ssbo_addr_cbuf_offset)};
-                ssbo_size_pointer = OpAccessChain(uniform_types.U32, cbufs[ssbo.cbuf_index].U32,
-                                                zero, ssbo_size_cbuf_offset);
-                unaligned_addr = OpBitcast(U64, OpLoad(U32[2], ssbo_addr_pointer));
+                const Id ssbo_size_pointer{OpAccessChain(
+                    uniform_types.U32, cbufs[ssbo.cbuf_index].U32, zero, ssbo_size_cbuf_offset)};
+                unaligned_pair = OpLoad(U32[2], ssbo_addr_pointer);
+                ssbo_size_word = OpLoad(U32[1], ssbo_size_pointer);
             }
             const u64 ssbo_align_mask{~(profile.min_ssbo_alignment - 1U)};
-            const Id ssbo_addr{OpBitwiseAnd(U64, unaligned_addr, Constant(U64, ssbo_align_mask))};
-            const Id ssbo_size{OpUConvert(U64, !supports_uniform_aliasing
-                                                   ? ssbo_size_word
-                                                   : OpLoad(U32[1], ssbo_size_pointer))};
-            // Validate the complete access against the guest range, not the host
-            // binding's alignment padding. Subtraction avoids overflowing its end.
-            const Id guest_offset{OpISub(U64, addr, unaligned_addr)};
-            const Id offset_in_range{
-                OpLogicalAnd(U1, OpUGreaterThanEqual(U1, addr, unaligned_addr),
-                             OpULessThanEqual(U1, guest_offset, ssbo_size))};
-            const Id access_size{Constant(U64, u64{1} << shift)};
-            const Id host_offset{OpISub(U64, addr, ssbo_addr)};
-            // Storage buffer byte offsets are 32-bit; do not truncate a large offset.
-            const Id max_host_offset{Constant(U64, u64{0x1'0000'0000} - (u64{1} << shift))};
-            const Id cond{
-                OpLogicalAnd(
+            Id cond{};
+            Id ssbo_offset{};
+            if (profile.support_int64) {
+                const Id unaligned_addr{OpBitcast(U64, unaligned_pair)};
+                const Id ssbo_addr{
+                    OpBitwiseAnd(U64, unaligned_addr, Constant(U64, ssbo_align_mask))};
+                const Id ssbo_size{OpUConvert(U64, ssbo_size_word)};
+                // Validate the complete access against the guest range, not the host
+                // binding's alignment padding. Subtraction avoids overflowing its end.
+                const Id guest_offset{OpISub(U64, addr, unaligned_addr)};
+                const Id offset_in_range{
+                    OpLogicalAnd(U1, OpUGreaterThanEqual(U1, addr, unaligned_addr),
+                                 OpULessThanEqual(U1, guest_offset, ssbo_size))};
+                const Id access_size{Constant(U64, u64{1} << shift)};
+                const Id host_offset{OpISub(U64, addr, ssbo_addr)};
+                // Storage buffer byte offsets are 32-bit; do not truncate a large offset.
+                const Id max_host_offset{Constant(U64, u64{0x1'0000'0000} - (u64{1} << shift))};
+                cond = OpLogicalAnd(
                     U1, offset_in_range,
                     OpLogicalAnd(U1, OpULessThanEqual(U1, host_offset, max_host_offset),
                                  OpULessThanEqual(U1, access_size,
-                                                  OpISub(U64, ssbo_size, guest_offset))))};
+                                                  OpISub(U64, ssbo_size, guest_offset))));
+                ssbo_offset = OpUConvert(U32[1], host_offset);
+            } else {
+                // The alignment mask clears only low bits, so the aligned base keeps the high word
+                const Id ssbo_addr{OpCompositeConstruct(
+                    U32[2],
+                    OpBitwiseAnd(U32[1], low_word(unaligned_pair),
+                                 Const(static_cast<u32>(ssbo_align_mask))),
+                    high_word(unaligned_pair))};
+                const Id guest_offset{subtract_pairs(addr, unaligned_pair)};
+                const Id offset_in_range{OpLogicalAnd(
+                    U1, pair_at_least(addr, unaligned_pair),
+                    OpLogicalAnd(U1, OpIEqual(U1, high_word(guest_offset), zero),
+                                 OpULessThanEqual(U1, low_word(guest_offset), ssbo_size_word)))};
+                const Id access_size{Const(1u << shift)};
+                const Id host_offset{subtract_pairs(addr, ssbo_addr)};
+                const Id max_host_offset{Const(0u - (1u << shift))};
+                cond = OpLogicalAnd(
+                    U1, offset_in_range,
+                    OpLogicalAnd(
+                        U1,
+                        OpLogicalAnd(U1, OpIEqual(U1, high_word(host_offset), zero),
+                                     OpULessThanEqual(U1, low_word(host_offset), max_host_offset)),
+                        OpULessThanEqual(U1, access_size,
+                                         OpISub(U32[1], ssbo_size_word, low_word(guest_offset)))));
+                ssbo_offset = low_word(host_offset);
+            }
             const Id then_label{OpLabel()};
             const Id else_label{OpLabel()};
             OpSelectionMerge(else_label, spv::SelectionControlMask::MaskNone);
             OpBranchConditional(cond, then_label, else_label);
             AddLabel(then_label);
             const Id ssbo_id{ssbos[index].*ssbo_member};
-            const Id ssbo_offset{OpUConvert(U32[1], host_offset)};
             Id ssbo_index{OpShiftRightLogical(U32[1], ssbo_offset, Const(shift))};
             if (scalar_components > 1) {
                 // Keep the vector view's alignment when indexing the canonical U32 view.
@@ -1109,9 +1290,9 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
     }};
     const auto define_load{[&](DefPtr ssbo_member, Id element_pointer, Id type, u32 shift,
                                u32 scalar_components) {
-        const Id function_type{TypeFunction(type, U64)};
+        const Id function_type{TypeFunction(type, address_type)};
         const Id func_id{OpFunction(type, function_control, function_type)};
-        const Id addr{OpFunctionParameter(U64)};
+        const Id addr{OpFunctionParameter(address_type)};
         define_body(ssbo_member, addr, element_pointer, shift, scalar_components, false,
                     [&](Id ssbo_pointer, Id ssbo_id, Id ssbo_index) {
                         if (scalar_components == 1) {
@@ -1134,9 +1315,9 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
     }};
     const auto define_write{[&](DefPtr ssbo_member, Id element_pointer, Id type, u32 shift,
                                 u32 scalar_components) {
-        const Id function_type{TypeFunction(void_id, U64, type)};
+        const Id function_type{TypeFunction(void_id, address_type, type)};
         const Id func_id{OpFunction(void_id, function_control, function_type)};
-        const Id addr{OpFunctionParameter(U64)};
+        const Id addr{OpFunctionParameter(address_type)};
         const Id data{OpFunctionParameter(type)};
         define_body(ssbo_member, addr, element_pointer, shift, scalar_components, true,
                     [&](Id ssbo_pointer, Id ssbo_id, Id ssbo_index) {
@@ -1222,9 +1403,9 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
         if (!used_atomics[i]) {
             continue;
         }
-        const Id function_type{TypeFunction(U32[1], U64, U32[1])};
+        const Id function_type{TypeFunction(U32[1], address_type, U32[1])};
         const Id func_id{OpFunction(U32[1], function_control, function_type)};
-        const Id addr{OpFunctionParameter(U64)};
+        const Id addr{OpFunctionParameter(address_type)};
         const Id value{OpFunctionParameter(U32[1])};
         define_body(&StorageDefinitions::U32, addr, storage_types.U32.element, 2, 1, true,
                     [&](Id ssbo_pointer, Id, Id) {
@@ -1236,22 +1417,50 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
         OpFunctionEnd();
         this->*global_atomics[i].func_id = func_id;
     }
+    bool uses_global_cas_u32{false};
+    for (const IR::Block* const block : program.blocks) {
+        for (const IR::Inst& inst : block->Instructions()) {
+            if (inst.GetOpcode() == IR::Opcode::GlobalAtomicCompareExchange32) {
+                uses_global_cas_u32 = true;
+                break;
+            }
+        }
+        if (uses_global_cas_u32) {
+            break;
+        }
+    }
+    if (uses_global_cas_u32) {
+        const Id function_type{TypeFunction(U32[1], address_type, U32[1], U32[1])};
+        const Id func_id{OpFunction(U32[1], function_control, function_type)};
+        const Id addr{OpFunctionParameter(address_type)};
+        const Id value{OpFunctionParameter(U32[1])};
+        const Id compare{OpFunctionParameter(U32[1])};
+        define_body(&StorageDefinitions::U32, addr, storage_types.U32.element, 2, 1, true,
+                    [&](Id ssbo_pointer, Id, Id) {
+                        OpReturnValue(OpAtomicCompareExchange(U32[1], ssbo_pointer, scope, zero,
+                                                              zero, value, compare));
+                    });
+        OpReturnValue(zero);
+        OpFunctionEnd();
+        global_atomic_compare_exchange_func_u32 = func_id;
+    }
 }
 
 void EmitContext::DefineRescalingInput(const Info& info) {
     if (!info.uses_rescaling_uniform && info.input_attachment_mask == 0 &&
-        info.write_tracking_slots == 0) {
+        info.write_tracking_slots == 0 && !info.uses_pointer_windows) {
         return;
     }
     if (profile.unified_descriptor_binding) {
         DefineRescalingInputPushConstant(info);
-    } else {
+    } else if (info.uses_rescaling_uniform || info.input_attachment_mask != 0 ||
+               info.write_tracking_slots != 0) {
         DefineRescalingInputUniformConstant();
     }
 }
 
 void EmitContext::DefineRescalingInputPushConstant(const Info& info) {
-    boost::container::static_vector<Id, 6> members{};
+    boost::container::static_vector<Id, 7> members{};
     u32 member_index{0};
 
     rescaling_textures_type = TypeArray(U32[1], Const(4u));
@@ -1276,6 +1485,14 @@ void EmitContext::DefineRescalingInputPushConstant(const Info& info) {
     if (info.uses_render_area) {
         render_are_member_index = member_index++;
         members.push_back(F32[4]);
+    }
+    if (info.uses_pointer_windows) {
+        const Id windows_type{TypeArray(U32[NUM_POINTER_WINDOW_WORDS],
+                                        Const(static_cast<u32>(NUM_POINTER_WINDOWS)))};
+        Decorate(windows_type, spv::Decoration::ArrayStride,
+                 NUM_POINTER_WINDOW_WORDS * static_cast<u32>(sizeof(u32)));
+        pointer_windows_member_index = member_index++;
+        members.push_back(windows_type);
     }
     if (info.write_tracking_slots != 0) {
         const Id slots_type{TypeArray(U32[1], Const(info.write_tracking_slots * 2))};
@@ -1313,6 +1530,11 @@ void EmitContext::DefineRescalingInputPushConstant(const Info& info) {
                        RENDERAREA_LAYOUT_OFFSET);
         MemberName(push_constant_struct, render_are_member_index, "render_area");
     }
+    if (info.uses_pointer_windows) {
+        MemberDecorate(push_constant_struct, pointer_windows_member_index, spv::Decoration::Offset,
+                       POINTER_WINDOWS_LAYOUT_OFFSET);
+        MemberName(push_constant_struct, pointer_windows_member_index, "pointer_windows");
+    }
     if (info.write_tracking_slots != 0) {
         MemberDecorate(push_constant_struct, write_track_member_index, spv::Decoration::Offset,
                        WRITE_TRACK_OFFSET);
@@ -1347,7 +1569,7 @@ void EmitContext::DefineWriteTrackingBitmap(const Info& info, u32& binding) {
             image_buffer_write_slots[index] = slot++;
         }
     }
-    const auto storage = spv::StorageClass::StorageBuffer;
+    const spv::StorageClass storage = spv::StorageClass::StorageBuffer;
     const Id array = TypeArray(U32[1], Const(WRITE_TRACK_WORDS));
     Decorate(array, spv::Decoration::ArrayStride, 4U);
     const Id block = TypeStruct(array);
@@ -1367,9 +1589,15 @@ void EmitContext::DefineWriteTrackingFunction(const Info& info) {
     if (info.write_tracking_slots == 0) {
         return;
     }
-    // (slot, offset in texels, size in texels): sets the bits of the first and last page written
+    // (slot, offset in texels, size in texels): sets the bits of the first and last page written.
+    // Called after every tracked write: inlined at each call site it multiplies the work of the
+    // Metal compiler, and compute pipelines block the GPU queue while they compile.
+    const spv::FunctionControlMask function_control = profile.avoid_global_memory_helper_inlining &&
+                                          stage == Stage::Compute
+                                      ? spv::FunctionControlMask::DontInline
+                                      : spv::FunctionControlMask::MaskNone;
     const Id func_type{TypeFunction(void_id, U32[1], U32[1], U32[1])};
-    const Id func{OpFunction(void_id, spv::FunctionControlMask::MaskNone, func_type)};
+    const Id func{OpFunction(void_id, function_control, func_type)};
     const Id slot{OpFunctionParameter(U32[1])};
     const Id offset{OpFunctionParameter(U32[1])};
     const Id size{OpFunctionParameter(U32[1])};
@@ -1617,6 +1845,40 @@ void EmitContext::DefineConstantBufferIndirectFunctions(const Info& info) {
     }
 }
 
+void EmitContext::FindReadOnlyStorageBuffers(const IR::Program& program) {
+    ssbo_read_only.fill(false);
+    // Flat SSBO index (as storage instructions name it) to its descriptor's first index
+    std::array<u32, Info::MAX_SSBOS> first_of{};
+    u32 flat{};
+    for (const StorageBufferDescriptor& desc : program.info.storage_buffers_descriptors) {
+        for (u32 i = 0; i < desc.count && flat + i < Info::MAX_SSBOS; ++i) {
+            first_of[flat + i] = flat;
+        }
+        if (!desc.is_written && flat < Info::MAX_SSBOS) {
+            ssbo_read_only[flat] = true;
+        }
+        flat += desc.count;
+    }
+    // The descriptors already say which buffers are written. Check the program as well, so a
+    // buffer some later pass writes is never declared read-only.
+    for (const IR::Block* const block : program.blocks) {
+        for (const IR::Inst& inst : block->Instructions()) {
+            if (!IsStorageWrite(inst.GetOpcode())) {
+                continue;
+            }
+            const IR::Value binding{inst.Arg(0)};
+            if (!binding.IsImmediate()) {
+                ssbo_read_only.fill(false);
+                return;
+            }
+            const u32 index{binding.U32()};
+            if (index < flat && index < Info::MAX_SSBOS) {
+                ssbo_read_only[first_of[index]] = false;
+            }
+        }
+    }
+}
+
 void EmitContext::DefineStorageBuffers(const Info& info, u32& binding) {
     if (info.storage_buffers_descriptors.empty()) {
         return;
@@ -1628,13 +1890,18 @@ void EmitContext::DefineStorageBuffers(const Info& info, u32& binding) {
     if (atomic64_add_reduction_buffers.any()) {
         used_types |= IR::Type::U32;
     }
-    if (profile.support_int8 && True(used_types & IR::Type::U8)) {
+    // Narrow accesses emulated with 32-bit loads/CAS need a U32 descriptor alias.
+    if ((!profile.SupportsNativeStorage8Bit() && True(used_types & IR::Type::U8)) ||
+        (!profile.SupportsNativeStorage16Bit() && True(used_types & IR::Type::U16))) {
+        used_types |= IR::Type::U32;
+    }
+    if (profile.SupportsNativeStorage8Bit() && True(used_types & IR::Type::U8)) {
         DefineSsbos(*this, storage_types.U8, &StorageDefinitions::U8, info, binding, U8,
                     sizeof(u8));
         DefineSsbos(*this, storage_types.S8, &StorageDefinitions::S8, info, binding, S8,
                     sizeof(u8));
     }
-    if (profile.support_int16 && True(used_types & IR::Type::U16)) {
+    if (profile.SupportsNativeStorage16Bit() && True(used_types & IR::Type::U16)) {
         DefineSsbos(*this, storage_types.U16, &StorageDefinitions::U16, info, binding, U16,
                     sizeof(u16));
         DefineSsbos(*this, storage_types.S16, &StorageDefinitions::S16, info, binding, S16,
@@ -2041,8 +2308,9 @@ void EmitContext::DefineInputs(const IR::Program& program) {
 void EmitContext::DefineOutputs(const IR::Program& program) {
     const Info& info{program.info};
     const std::optional<u32> invocations{program.invocations};
-    if (runtime_info.convert_depth_mode || info.stores.AnyComponent(IR::Attribute::PositionX) ||
-        stage == Stage::VertexB) {
+    if (stage != Stage::Fragment && stage != Stage::Compute &&
+        (runtime_info.convert_depth_mode || info.stores.AnyComponent(IR::Attribute::PositionX) ||
+         stage == Stage::VertexB)) {
         output_position = DefineOutput(*this, F32[4], invocations, spv::BuiltIn::Position);
     }
     if (info.stores[IR::Attribute::PointSize] || runtime_info.fixed_state_point_size) {
@@ -2126,6 +2394,11 @@ void EmitContext::DefineOutputs(const IR::Program& program) {
             const u32 type_index = dual_source_output ? 0 : index;
             const Id type{GetAttributeType(*this, runtime_info.color_output_types[type_index])};
             frag_color[index] = DefineOutput(*this, type, std::nullopt);
+            if (profile.has_unorm8_round_half_up && type.value == F32[4].value &&
+                runtime_info.color_output_unorm8[type_index] && index == 0 &&
+                info.stores_frag_alpha[0]) {
+                defer_frag_alpha_rounding = true;
+            }
             if (dual_source_output) {
                 Decorate(frag_color[index], spv::Decoration::Location, 0u);
                 Decorate(frag_color[index], spv::Decoration::Index, index);

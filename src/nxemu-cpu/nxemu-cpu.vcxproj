@@ -73,6 +73,7 @@
     <ClInclude Include="dynarmic\backend\x64\devirtualize.h" />
     <ClInclude Include="dynarmic\backend\x64\emit_x64.h" />
     <ClInclude Include="dynarmic\backend\x64\emit_x64_memory.h" />
+    <ClInclude Include="dynarmic\backend\x64\fastmem_patch_table.h" />
     <ClInclude Include="dynarmic\backend\x64\exclusive_monitor_friend.h" />
     <ClInclude Include="dynarmic\backend\x64\hostloc.h" />
     <ClInclude Include="dynarmic\backend\x64\host_feature.h" />
@@ -182,6 +183,7 @@
     <ClCompile Include="arm_dynarmic_32.cpp" />
     <ClCompile Include="arm_dynarmic_64.cpp" />
     <ClCompile Include="cpu_manager.cpp" />
+    <ClCompile Include="jit_fuzz.cpp" />
     <ClCompile Include="cpu_enum_strings.cpp" />
     <ClCompile Include="cpu_settings.cpp" />
     <ClCompile Include="dynarmic\backend\block_range_information.cpp" />

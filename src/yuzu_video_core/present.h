@@ -8,17 +8,13 @@
 #include "yuzu_common/math_util.h"
 #include "yuzu_common/settings.h"
 #include "nxemu-video/video_settings.h"
-#include "nxemu-module-spec/fsr_sharpness.h"
-#include "nxemu-module-spec/presentation_profile.h"
+#include "nxemu-core/video/fsr_sharpness.h"
+#include "nxemu-core/video/presentation_profile.h"
 #include "yuzu_video_core/fsr_diagnostics.h"
 
 static inline ScalingFilter GetScalingFilter() {
     const ScalingFilter upscaler = ManualFilterForProfile(videoSettings.scaling_filter);
     if (videoSettings.cas_sharpening_slider > 0) {
-        // The performance preset uses the fast fused reconstruction when CAS is enabled.
-        if (videoSettings.scaling_filter == ScalingFilter::AutoPerformance) {
-            return ScalingFilter::CasCatmullRomFast;
-        }
         switch (upscaler) {
         case ScalingFilter::NearestNeighbor: return ScalingFilter::CasNearest;
         case ScalingFilter::Bilinear: return ScalingFilter::CasBilinear;

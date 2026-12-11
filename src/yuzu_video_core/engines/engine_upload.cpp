@@ -43,7 +43,7 @@ void State::ProcessData(const u32* data, size_t num_data) {
     if (size == 0) {
         return;
     }
-    const auto* bytes = reinterpret_cast<const u8*>(data);
+    const u8* bytes = reinterpret_cast<const u8*>(data);
     if (write_offset == 0 && size == copy_size) {
         write_offset = copy_size;
         ProcessData(std::span{bytes, size});
@@ -59,6 +59,29 @@ void State::ProcessData(const u32* data, size_t num_data) {
     }
 }
 
+void State::WriteLinear(GPUVAddr address, std::span<const u8> bytes) {
+    // The rasterizer translates only the start of a write and hands one device range to its
+    // caches. Give it each device-contiguous run on its own, so a write that crosses into a GPU
+    // page mapped elsewhere uploads and invalidates the device pages it really writes.
+    size_t offset = 0;
+    while (offset < bytes.size()) {
+        const GPUVAddr piece_address = address + offset;
+        if (!memory_manager.IsWithinGPUAddressRange(piece_address)) [[unlikely]] {
+            // Nothing exists past the GPU address space: drop the rest of the row.
+            return;
+        }
+        const size_t remaining = bytes.size() - offset;
+        size_t piece = memory_manager.MaxContinuousRange(piece_address, remaining);
+        if (piece == 0) {
+            // Unmapped: the rasterizer writes it through WriteBlock, one device page at a time.
+            piece = std::min<size_t>(
+                remaining, Core::DEVICE_PAGESIZE - (piece_address & Core::DEVICE_PAGEMASK));
+        }
+        rasterizer->AccelerateInlineToMemory(piece_address, piece, bytes.subspan(offset, piece));
+        offset += piece;
+    }
+}
+
 void State::ProcessData(std::span<const u8> read_buffer) {
     const GPUVAddr address{regs.dest.Address()};
     const u32 source_pitch = Common::AlignUp(regs.line_length_in, sizeof(u32));
@@ -67,7 +90,7 @@ void State::ProcessData(std::span<const u8> read_buffer) {
             const GPUVAddr dest_line = address + line * regs.dest.pitch;
             std::span<const u8> buffer(read_buffer.data() + line * source_pitch,
                                        regs.line_length_in);
-            rasterizer->AccelerateInlineToMemory(dest_line, regs.line_length_in, buffer);
+            WriteLinear(dest_line, buffer);
         }
     } else {
         u32 width = regs.dest.width;

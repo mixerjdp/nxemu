@@ -1,9 +1,11 @@
 #include "emulator_session.h"
 #include <chrono>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <nxemu-core/settings/identifiers.h>
 #include <nxemu-core/settings/settings.h>
+#include <nxemu-module-spec/input.h>
 #include <nxemu-module-spec/operating_system.h>
 #include <nxemu-module-spec/video.h>
 #include <nxemu/ui/host/sdl_input.h>
@@ -25,6 +27,16 @@ EmulatorSession::EmulatorSession(IRenderWindow & renderWindow, UiNotification & 
 
 EmulatorSession::~EmulatorSession()
 {
+    ShutDown();
+}
+
+void EmulatorSession::ShutDown()
+{
+    // As in ReleaseModules: the window lets go of the video module and the library stops its threads before the modules are freed.
+    if (m_listener != nullptr)
+    {
+        m_listener->OnModulesReleasing();
+    }
     m_notification.Close();
     if (m_modules.IsValid())
     {
@@ -53,14 +65,31 @@ void EmulatorSession::FlushSettings()
     }
 }
 
-bool EmulatorSession::LoadGame(const std::string & path)
+bool EmulatorSession::LoadGame(const std::string & path, int32_t programIndex)
 {
     if (IsRunning())
     {
         ReportError(Tr("Stop the current game before opening another one."));
         return false;
     }
-    return LoadProgram(path, 0, -1, ApplicationLaunchType::FrontendInitiated, {});
+    return LoadProgram(path, programIndex, -1, ApplicationLaunchType::FrontendInitiated, {});
+}
+
+bool EmulatorSession::ImportShaders(const std::string & path, const std::string & file)
+{
+    if (IsRunning())
+    {
+        ReportError(Tr("Stop the current game before importing shaders."));
+        return false;
+    }
+    if (!LoadGame(path))
+    {
+        return false;
+    }
+    // Read by the video module when emulation starts, after the launch above prepared the game.
+    m_importingShaders = true;
+    SettingsStore::GetInstance().SetString(NXCoreSetting::ShaderImportFile, file.c_str());
+    return true;
 }
 
 void EmulatorSession::Stop()
@@ -139,10 +168,26 @@ void EmulatorSession::Update(bool releaseStoppedResources)
         return;
     }
     ProcessProgramEvents();
+    if (m_importingShaders && IsRunning() &&
+        SettingsStore::GetInstance().GetInt(NXCoreSetting::GpuInitializationState) == static_cast<int32_t>(GpuInitializationState::Finished))
+    {
+        const std::string error = SettingsStore::GetInstance().GetString(NXCoreSetting::ShaderImportError);
+        EndShaderImport();
+        Stop();
+        if (m_listener != nullptr)
+        {
+            m_listener->OnShaderImportFinished(error);
+        }
+    }
     if (IsRunning() && SettingsStore::GetInstance().GetInt(NXCoreSetting::GpuInitializationState) == static_cast<int32_t>(GpuInitializationState::Failed))
     {
         Stop();
         ReportError(Tr("The graphics renderer could not be initialized. Check that your GPU drivers are up to date."));
+    }
+    if (IsRunning() && SettingsStore::GetInstance().GetInt(NXCoreSetting::GpuInitializationState) == static_cast<int32_t>(GpuInitializationState::DeviceLost))
+    {
+        Stop();
+        ReportError(Tr("The GPU stopped responding, so the game was stopped. Start the game again."));
     }
     if (releaseStoppedResources && m_releasePending && !IsRunning() &&
         SettingsStore::GetInstance().GetInt(NXCoreSetting::EmulationState) == static_cast<int32_t>(EmulationState::Stopped))
@@ -166,7 +211,7 @@ void EmulatorSession::Update(bool releaseStoppedResources)
 #endif
     if (m_modules.IsValid())
     {
-        m_modules.Modules().OperatingSystem().PumpInputEvents();
+        m_modules.Modules().Input().Host().PumpEvents();
     }
 }
 
@@ -174,7 +219,7 @@ void EmulatorSession::HandleKey(const SDL_KeyboardEvent & event)
 {
     if (m_modules.IsValid())
     {
-        ForwardKeyboardEvent(event, m_modules.Modules().OperatingSystem());
+        ForwardKeyboardEvent(event, m_modules.Modules().Input().Host());
     }
 }
 
@@ -197,7 +242,18 @@ bool EmulatorSession::LoadProgram(const std::string & path, int32_t programIndex
 {
     const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
     std::error_code error;
-    if (!std::filesystem::is_regular_file(std::filesystem::path{Common::FS::ToU8String(path)}, error))
+    bool isFile = false;
+    try
+    {
+        isFile = std::filesystem::is_regular_file(std::filesystem::path{Common::FS::ToU8String(path)}, error);
+    }
+    catch (const std::exception &)
+    {
+        // A path that is not valid UTF-8 cannot be converted, e.g. one received in the wrong encoding.
+        ReportError(Tr("The game path contains characters that cannot be read. Check the file name and its encoding."));
+        return false;
+    }
+    if (!isFile)
     {
         ReportError(Tr("The game file does not exist:\n%1", {path}));
         return false;
@@ -259,7 +315,7 @@ void EmulatorSession::FinishLaunch()
         return;
     }
 
-    m_modules.Modules().OperatingSystem().InitializeInput();
+    m_modules.Modules().Input().InitializeInput();
     RegisterSystemCallbacks();
     if (m_viewportWidth != 0 && m_viewportHeight != 0)
     {
@@ -307,6 +363,15 @@ std::string EmulatorSession::LoadFailureMessage(const std::string & path) const
     {
         return Tr("This game has no usable executable (ExeFS).\n\nIf this copy requires an update, add its folder in Settings > Game directories, then enable the update in the game's details. If an update is already enabled, check that its files are complete and readable.\n\nGame: %1", {path});
     }
+    if (result == LoaderResultStatus::ErrorBadNCAHeader)
+    {
+        return Tr("A game content file has an invalid or unreadable NCA header or filesystem. Check the base game and update files.\n\nGame: %1", {path});
+    }
+    if (result == LoaderResultStatus::ErrorNSPMissingProgramNCA ||
+        result == LoaderResultStatus::ErrorXCIMissingProgramNCA)
+    {
+        return Tr("This package has no usable base program. Select the base game, and keep its required update enabled.\n\nGame: %1", {path});
+    }
     if (result != LoaderResultStatus::ErrorNotInitialized)
     {
         return Tr("Could not load the game:\n%1\n\nLoader error: %2. Check that the game files are complete and that the required keys and firmware are available.", {path, std::to_string(static_cast<int>(result))});
@@ -314,8 +379,16 @@ std::string EmulatorSession::LoadFailureMessage(const std::string & path) const
     return Tr("Could not load the game:\n%1", {path});
 }
 
+void EmulatorSession::EndShaderImport()
+{
+    m_importingShaders = false;
+    SettingsStore::GetInstance().SetString(NXCoreSetting::ShaderImportFile, "");
+}
+
 void EmulatorSession::ReleaseModules()
 {
+    // Stopping or failing a launch ends an import session too.
+    EndShaderImport();
     m_releasePending = false;
 #ifdef __APPLE__
     m_idleTrimAt = 0;
@@ -364,6 +437,32 @@ void EmulatorSession::RegisterSystemCallbacks()
     IOperatingSystem & os = m_modules.Modules().OperatingSystem();
     os.RegisterExecuteProgramCallback(ExecuteProgramCallback, m_callbackContext.get());
     os.RegisterExitCallback(ExitProgramCallback, m_callbackContext.get());
+    if (m_keyboardApplet != nullptr || m_miiEditApplet != nullptr || m_errorApplet != nullptr || m_webBrowserApplet != nullptr)
+    {
+        os.SetFrontendApplets(nullptr, nullptr, m_errorApplet, m_miiEditApplet, nullptr, nullptr, nullptr, m_keyboardApplet, m_webBrowserApplet);
+    }
+}
+
+void EmulatorSession::SetAppletHosts(ISoftwareKeyboardApplet * keyboard, IMiiEditApplet * miiEdit, IErrorApplet * error)
+{
+    m_keyboardApplet = keyboard;
+    m_miiEditApplet = miiEdit;
+    m_errorApplet = error;
+    UpdateFrontendApplets();
+}
+
+void EmulatorSession::SetWebBrowser(IWebBrowserApplet * browser)
+{
+    m_webBrowserApplet = browser;
+    UpdateFrontendApplets();
+}
+
+void EmulatorSession::UpdateFrontendApplets()
+{
+    if (m_modules.IsValid())
+    {
+        m_modules.Modules().OperatingSystem().SetFrontendApplets(nullptr, nullptr, m_errorApplet, m_miiEditApplet, nullptr, nullptr, nullptr, m_keyboardApplet, m_webBrowserApplet);
+    }
 }
 
 void EmulatorSession::ProcessProgramEvents()

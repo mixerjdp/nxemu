@@ -1,4 +1,5 @@
 #include "ui_window.h"
+#include "sdl_input.h"
 #include "system_fonts.h"
 #include "ui_dialog_window.h"
 #include "ui_pack.h"
@@ -10,6 +11,7 @@
 // Platform headers may expose X11 macros.
 #undef None
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -22,6 +24,20 @@
 #include <vector>
 #include <yuzu_common/fs/fs_util.h>
 #include <yuzu_common/string_util.h>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace
 {
@@ -34,6 +50,62 @@ constexpr int kResizeEdge = 6;
 constexpr uint64_t kDoubleClickMs = 500;
 constexpr int kDoubleClickReach = 4;
 #endif
+
+// Maps a font file read-only for the whole session. RmlUi reads font files into a heap
+// buffer it keeps until shutdown: the system fallback fonts (CJK collections) are ~100 MiB.
+// A mapped view only brings the pages FreeType reads into memory, and the system can drop
+// them since they are backed by the file.
+Rml::Span<const Rml::byte> MapFontFile(const std::filesystem::path & path)
+{
+#if defined(_WIN32)
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+    {
+        return {};
+    }
+    LARGE_INTEGER size{};
+    const HANDLE mapping = GetFileSizeEx(file, &size) && size.QuadPart > 0 ? CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr) : nullptr;
+    CloseHandle(file);
+    if (mapping == nullptr)
+    {
+        return {};
+    }
+    const void * view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+    CloseHandle(mapping);
+    if (view == nullptr)
+    {
+        return {};
+    }
+    return {static_cast<const Rml::byte *>(view), static_cast<size_t>(size.QuadPart)};
+#else
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+    {
+        return {};
+    }
+    struct stat info{};
+    void * view = MAP_FAILED;
+    if (fstat(fd, &info) == 0 && info.st_size > 0)
+    {
+        view = mmap(nullptr, static_cast<size_t>(info.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
+    }
+    close(fd);
+    if (view == MAP_FAILED)
+    {
+        return {};
+    }
+    return {static_cast<const Rml::byte *>(view), static_cast<size_t>(info.st_size)};
+#endif
+}
+
+void UnmapFontFile(std::span<const uint8_t> data)
+{
+#if defined(_WIN32)
+    UnmapViewOfFile(data.data());
+#else
+    munmap(const_cast<uint8_t *>(data.data()), data.size());
+#endif
+}
 
 void * WindowPointer(SDL_Window * window, const char * property)
 {
@@ -58,7 +130,48 @@ SDL_DisplayID WindowDisplay(SDL_Window * window)
     return display != 0 ? display : SDL_GetPrimaryDisplay();
 }
 
-using UiSystemInterface = SystemInterface_SDL;
+// RmlUi has one system interface, created for the main window, but dialogs are separate SDL
+// windows. SDL 3 enables text input per window, so starting it on the main window alone leaves
+// dialog fields with key events but no typed characters.
+class UiSystemInterface final : public SystemInterface_SDL
+{
+public:
+    explicit UiSystemInterface(SDL_Window * window) :
+        SystemInterface_SDL(window),
+        m_mainWindow(window)
+    {
+    }
+
+    void ActivateKeyboard(Rml::Vector2f caretPosition, float lineHeight) override
+    {
+        SDL_Window * window = SDL_GetKeyboardFocus();
+        if (window == nullptr)
+        {
+            window = m_mainWindow;
+        }
+        if (m_textWindow != nullptr && m_textWindow != window)
+        {
+            SDL_StopTextInput(m_textWindow);
+        }
+        m_textWindow = window;
+        const SDL_Rect rect = {int(caretPosition.x), int(caretPosition.y), 1, int(lineHeight)};
+        SDL_SetTextInputArea(window, &rect, 0);
+        SDL_StartTextInput(window);
+    }
+
+    void DeactivateKeyboard() override
+    {
+        if (m_textWindow != nullptr)
+        {
+            SDL_StopTextInput(m_textWindow);
+            m_textWindow = nullptr;
+        }
+    }
+
+private:
+    SDL_Window * m_mainWindow;
+    SDL_Window * m_textWindow = nullptr;
+};
 } // namespace
 
 UiWindow::UiWindow() = default;
@@ -79,6 +192,10 @@ UiWindow::~UiWindow()
         Rml::SetRenderInterface(nullptr);
         Rml::SetSystemInterface(nullptr);
     }
+    for (const auto data : m_mappedFonts)
+    {
+        UnmapFontFile(data);
+    }
     m_renderer.reset();
     m_presenter.reset();
     m_system.reset();
@@ -97,7 +214,7 @@ UiWindow::~UiWindow()
     }
 }
 
-bool UiWindow::Create(const char * title, int width, int height, const std::filesystem::path & assetDir, int32_t deviceIndex)
+bool UiWindow::Create(const char * title, int width, int height, const std::filesystem::path & assetDir, int32_t deviceIndex, bool hidden)
 {
     SDL_SetMainReady();
 #if defined(__linux__)
@@ -116,7 +233,8 @@ bool UiWindow::Create(const char * title, int width, int height, const std::file
     SDL_SetHint("SDL_BORDERLESS_WINDOWED_STYLE", "1");
     SDL_SetHint("SDL_BORDERLESS_RESIZABLE_STYLE", "1");
 #elif !defined(__APPLE__)
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland");
+    // gamescope (SteamOS Game Mode) only shows XWayland windows.
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, std::getenv("GAMESCOPE_WAYLAND_DISPLAY") != nullptr ? "x11,wayland" : "wayland,x11");
 #endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS))
     {
@@ -132,6 +250,10 @@ bool UiWindow::Create(const char * title, int width, int height, const std::file
 #endif
 
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (hidden)
+    {
+        flags |= SDL_WINDOW_HIDDEN;
+    }
 #if defined(__APPLE__)
     flags |= SDL_WINDOW_METAL;
 #else
@@ -346,6 +468,10 @@ void UiWindow::HandleEvent(const SDL_Event & event)
     }
 #endif
 
+    if (IsTouchMouseEvent(event))
+    {
+        return;
+    }
     // The handler scales mouse positions by the window's pixel density.
     SDL_Event forwarded = event;
     RmlSDL::InputEventHandler(m_context, m_window, forwarded);
@@ -432,17 +558,23 @@ void * UiWindow::RenderSurface() const
     {
     case RenderWindowSystem::Windows: return WindowPointer(m_window, SDL_PROP_WINDOW_WIN32_HWND_POINTER);
     case RenderWindowSystem::Wayland: return WindowPointer(m_window, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER);
+    case RenderWindowSystem::X11:
+    {
+        const SDL_PropertiesID properties = SDL_GetWindowProperties(m_window);
+        return reinterpret_cast<void *>(static_cast<uintptr_t>(SDL_GetNumberProperty(properties, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0)));
+    }
     default: return nullptr;
     }
 }
 
 void * UiWindow::DisplayConnection() const
 {
-    if (WindowSystem() == RenderWindowSystem::Wayland)
+    switch (WindowSystem())
     {
-        return WindowPointer(m_window, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER);
+    case RenderWindowSystem::Wayland: return WindowPointer(m_window, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER);
+    case RenderWindowSystem::X11: return WindowPointer(m_window, SDL_PROP_WINDOW_X11_DISPLAY_POINTER);
+    default: return nullptr;
     }
-    return nullptr;
 }
 
 RenderWindowSystem UiWindow::WindowSystem() const
@@ -463,6 +595,10 @@ RenderWindowSystem UiWindow::WindowSystem() const
     if (std::strcmp(driver, "wayland") == 0)
     {
         return RenderWindowSystem::Wayland;
+    }
+    if (std::strcmp(driver, "x11") == 0)
+    {
+        return RenderWindowSystem::X11;
     }
     return RenderWindowSystem::Default;
 }
@@ -655,9 +791,45 @@ bool UiWindow::LoadFonts(const std::filesystem::path & fontDir)
             return Fail(std::string("Unable to load font ") + font);
         }
     }
-    for (const SystemFont & font : SystemFallbackFonts())
+    const auto fonts = SystemFallbackFonts();
+    m_mappedFonts.reserve(m_mappedFonts.size() + fonts.size());
+    for (const SystemFont & font : fonts)
     {
+        const Rml::Span<const Rml::byte> data = MapFontFile(font.path);
+        if (!data.empty())
+        {
+            if (Rml::LoadFontFace(data, {}, Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Normal, true, font.faceIndex))
+            {
+                // RmlUi borrows the bytes until shutdown.
+                m_mappedFonts.emplace_back(data.data(), data.size());
+                continue;
+            }
+            UnmapFontFile({data.data(), data.size()});
+        }
         Rml::LoadFontFace(Common::FS::PathToUTF8String(font.path), true, Rml::Style::FontWeight::Normal, font.faceIndex);
+    }
+    // The console's applets use the system's own interface font under one family name; Lato stands in without it.
+    bool systemFont = false;
+    for (const SystemFont & font : SystemInterfaceFont())
+    {
+        const Rml::Span<const Rml::byte> data = MapFontFile(font.path);
+        if (data.empty())
+        {
+            continue;
+        }
+        if (Rml::LoadFontFace(data, "NxSystem", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Normal, false, font.faceIndex))
+        {
+            // A variable font also gives its bold instance; a single-weight file just fails here.
+            Rml::LoadFontFace(data, "NxSystem", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Bold, false, font.faceIndex);
+            m_mappedFonts.emplace_back(data.data(), data.size());
+            systemFont = true;
+            break;
+        }
+        UnmapFontFile({data.data(), data.size()});
+    }
+    if (!systemFont)
+    {
+        Rml::LoadFontFace(Common::FS::PathToUTF8String(fontDir / "LatoLatin-Regular.ttf"), "NxSystem", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Normal);
     }
     return true;
 }

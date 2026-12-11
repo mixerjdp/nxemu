@@ -2,15 +2,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <bit>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <thread>
 #include <utility>
 
 #include "yuzu_video_core/renderer_vulkan/vk_query_cache.h"
+#include "yuzu_video_core/gpu_time_status.h"
 
+#include "yuzu_common/spin_lock.h"
 #include "yuzu_common/thread.h"
 #include "yuzu_video_core/renderer_vulkan/vk_command_pool.h"
+#include "yuzu_video_core/renderer_vulkan/vk_gpu_timer.h"
 #include "yuzu_video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "yuzu_video_core/renderer_vulkan/vk_scheduler.h"
 #include "yuzu_video_core/renderer_vulkan/vk_stall_profile.h"
@@ -24,16 +29,26 @@
 #endif
 
 namespace Vulkan {
+
+namespace {
+/// A worker that ran out of chunks spins this long before sleeping, but only while most recent
+/// chunks came within it: then the spin costs less than the wake the GPU thread would pay.
+constexpr std::chrono::microseconds WorkerSpinWindow = std::chrono::microseconds{50};
+/// Chunks dispatched without urgency wake a sleeping worker once this many wait
+constexpr u32 LazyWakeChunks = 2;
+} // Anonymous namespace
+
 void Scheduler::CommandChunk::ExecuteAll(vk::CommandBuffer cmdbuf,
                                          vk::CommandBuffer upload_cmdbuf) {
-    auto command = first;
+    Command* command = first;
     while (command != nullptr) {
-        auto next = command->GetNext();
+        Command* next = command->GetNext();
         command->Execute(cmdbuf, upload_cmdbuf);
         command->~Command();
         command = next;
     }
     submit = false;
+    uses_upload = false;
     frame_budget.reset();
     command_offset = 0;
     first = nullptr;
@@ -43,7 +58,8 @@ void Scheduler::CommandChunk::ExecuteAll(vk::CommandBuffer cmdbuf,
 Scheduler::Scheduler(const Device& device_, StateTracker& state_tracker_)
     : device{device_}, state_tracker{state_tracker_},
       master_semaphore{std::make_unique<MasterSemaphore>(device)},
-      command_pool{std::make_unique<CommandPool>(*master_semaphore, device)} {
+      command_pool{std::make_unique<CommandPool>(*master_semaphore, device)},
+      gpu_timer{std::make_unique<GpuTimer>(device, *master_semaphore)} {
     AcquireNewChunk();
     AllocateWorkerCommandBuffer();
     worker_thread = std::jthread([this](std::stop_token token) { WorkerThread(token); });
@@ -71,27 +87,44 @@ void Scheduler::Finish(VkSemaphore signal_semaphore, VkSemaphore wait_semaphore)
 void Scheduler::WaitWorker() {
     const StallProfile profile{"worker_wait", CurrentTick()};
     DispatchWork();
+#if defined(__ANDROID__) && defined(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
+    const Common::Android::PerformanceHintWait hint_wait;
+#endif
 
     // Ensure the queue is drained.
     {
         std::unique_lock ql{queue_mutex};
+        ++queue_waiters;
         event_cv.wait(ql, [this] { return work_queue.empty(); });
+        --queue_waiters;
     }
 
     // Now wait for execution to finish.
     std::scoped_lock el{execution_mutex};
 }
 
-void Scheduler::DispatchWork() {
+void Scheduler::DispatchWork(bool urgent) {
+    u32 queued;
     if (chunk->Empty()) {
-        return;
-    }
-    {
+        if (!urgent) {
+            return;
+        }
+        // Chunks dispatched without urgency may still wait for a sleeping worker
+        queued = pending_chunks.load(std::memory_order_seq_cst);
+    } else {
         std::scoped_lock ql{queue_mutex};
         work_queue.push(std::move(chunk));
+        queued = pending_chunks.fetch_add(1, std::memory_order_seq_cst) + 1;
     }
-    event_cv.notify_all();
-    AcquireNewChunk();
+    // A busy or spinning worker sees the count. Waking a sleeping one costs this thread a
+    // system call, so it is woken only when needed.
+    if (queued != 0 && (urgent || queued >= LazyWakeChunks) &&
+        worker_sleeping.load(std::memory_order_seq_cst)) {
+        pending_chunks.notify_one();
+    }
+    if (!chunk) {
+        AcquireNewChunk();
+    }
 }
 
 void Scheduler::RequestRenderpass(const Framebuffer* framebuffer, u32 color_scratch_mask) {
@@ -164,16 +197,12 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
     Common::Android::PerformanceHintSession performance_hint;
 #endif
 
-    const auto TryPopQueue{[this](auto& work) -> bool {
-        if (work_queue.empty()) {
-            return false;
-        }
-
-        work = std::move(work_queue.front());
-        work_queue.pop();
-        event_cv.notify_all();
-        return true;
+    // The worker sleeps on pending_chunks: stopping must wake it
+    const std::stop_callback wake_on_stop{stop_token, [this] {
+        pending_chunks.fetch_add(1, std::memory_order_seq_cst);
+        pending_chunks.notify_all();
     }};
+    u32 quick_idles = 0;
 
     while (!stop_token.stop_requested()) {
         std::unique_ptr<CommandChunk> work;
@@ -181,15 +210,25 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
         std::optional<std::chrono::nanoseconds> frame_budget;
 #endif
 
+        if (pending_chunks.load(std::memory_order_acquire) == 0) {
+            WaitForChunks(stop_token, quick_idles);
+        }
+
         {
             std::unique_lock lk{queue_mutex};
-
-            // Wait for work.
-            Common::CondvarWait(event_cv, lk, stop_token, [&] { return TryPopQueue(work); });
 
             // If we've been asked to stop, we're done.
             if (stop_token.stop_requested()) {
                 return;
+            }
+            if (work_queue.empty()) {
+                continue;
+            }
+            work = std::move(work_queue.front());
+            work_queue.pop();
+            pending_chunks.fetch_sub(1, std::memory_order_relaxed);
+            if (work_queue.empty() && queue_waiters != 0) {
+                event_cv.notify_all();
             }
 
             // Exchange lock ownership so that we take the execution lock before
@@ -206,6 +245,9 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
             const bool has_submit = work->HasSubmit();
             {
                 const StallProfile profile{"worker_commands", CurrentTick()};
+                if (work->UsesUpload() && !upload_cmdbuf_open) {
+                    OpenWorkerUploadBuffer();
+                }
                 work->ExecuteAll(current_cmdbuf, current_upload_cmdbuf);
             }
 
@@ -233,6 +275,38 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
     }
 }
 
+void Scheduler::WaitForChunks(std::stop_token stop_token, u32& quick_idles) {
+    const std::chrono::steady_clock::time_point idle_start = std::chrono::steady_clock::now();
+    bool found = false;
+    // Spin when at least half of the last 8 idle periods were shorter than the window
+    if (WorkerSpinWindow.count() != 0 && std::popcount(quick_idles & 0xFF) >= 4) {
+        const std::chrono::steady_clock::time_point spin_end = idle_start + WorkerSpinWindow;
+        u32 iterations = 0;
+        while (!(found = pending_chunks.load(std::memory_order_acquire) != 0) &&
+               !stop_token.stop_requested()) {
+            // pause on x86, yield on ARM64: no system call, the worker keeps its priority
+            Common::ThreadPause();
+            if ((++iterations & 63) == 0 && std::chrono::steady_clock::now() >= spin_end) {
+                break;
+            }
+        }
+    }
+    if (!found) {
+        // DispatchWork reads the flag after counting its chunk, this reads the count after
+        // setting the flag: one of the two sees the other
+        worker_sleeping.store(true, std::memory_order_seq_cst);
+        while (pending_chunks.load(std::memory_order_seq_cst) == 0 &&
+               !stop_token.stop_requested()) {
+            pending_chunks.wait(0, std::memory_order_seq_cst);
+        }
+        worker_sleeping.store(false, std::memory_order_relaxed);
+    }
+    if (WorkerSpinWindow.count() != 0) {
+        const bool quick = std::chrono::steady_clock::now() - idle_start <= WorkerSpinWindow;
+        quick_idles = (quick_idles << 1) | (quick ? 1U : 0U);
+    }
+}
+
 void Scheduler::AllocateWorkerCommandBuffer() {
     current_cmdbuf = vk::CommandBuffer(command_pool->Commit(), device.GetDispatchLoader());
     current_cmdbuf.Begin({
@@ -241,6 +315,20 @@ void Scheduler::AllocateWorkerCommandBuffer() {
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
         .pInheritanceInfo = nullptr,
     });
+    // Most submissions upload nothing: their upload command buffer is begun only when a
+    // command uses it, so the queue gets one command buffer instead of two empty ones.
+    current_upload_cmdbuf = vk::CommandBuffer{};
+    upload_cmdbuf_open = false;
+    if (VideoCore::gpu_time_status.Measuring()) {
+        // GPU time starts before the uploads, which run first
+        OpenWorkerUploadBuffer();
+        gpu_timer->Begin(current_upload_cmdbuf);
+    } else {
+        gpu_timer->Begin(current_cmdbuf);
+    }
+}
+
+void Scheduler::OpenWorkerUploadBuffer() {
     current_upload_cmdbuf = vk::CommandBuffer(command_pool->Commit(), device.GetDispatchLoader());
     current_upload_cmdbuf.Begin({
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -248,6 +336,7 @@ void Scheduler::AllocateWorkerCommandBuffer() {
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
         .pInheritanceInfo = nullptr,
     });
+    upload_cmdbuf_open = true;
 }
 
 u64 Scheduler::SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_semaphore,
@@ -256,21 +345,33 @@ u64 Scheduler::SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_se
     InvalidateState();
 
     const u64 signal_value = master_semaphore->NextTick();
-    RecordWithUploadBuffer([signal_semaphore, wait_semaphore, signal_value,
-                            this](vk::CommandBuffer cmdbuf, vk::CommandBuffer upload_cmdbuf) {
+    // Does not open the upload command buffer: it is submitted only when a command used it
+    auto submit = [signal_semaphore, wait_semaphore, signal_value,
+                   this](vk::CommandBuffer cmdbuf, vk::CommandBuffer) {
         static constexpr VkMemoryBarrier WRITE_BARRIER{
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .pNext = nullptr,
             .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
             .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
         };
-        upload_cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, WRITE_BARRIER);
-        upload_cmdbuf.End();
+        const VkCommandBuffer upload_cmdbuf =
+            upload_cmdbuf_open ? *current_upload_cmdbuf : VK_NULL_HANDLE;
+        if (upload_cmdbuf != VK_NULL_HANDLE) {
+            current_upload_cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                                  VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
+                                                  WRITE_BARRIER);
+            current_upload_cmdbuf.End();
+        }
+        gpu_timer->End(cmdbuf, signal_value);
         cmdbuf.End();
 
         if (on_submit) {
             on_submit();
+        }
+
+        if (device.IsLost()) {
+            master_semaphore->MarkDeviceLost();
+            return;
         }
 
         std::scoped_lock lock{device.QueueMutex()};
@@ -285,7 +386,8 @@ u64 Scheduler::SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_se
             vk::Check(result);
             break;
         }
-    });
+    };
+    RecordCommand(submit, false);
     chunk->MarkSubmit();
     chunk->frame_budget = frame_budget;
     DispatchWork();
@@ -311,36 +413,23 @@ bool Scheduler::IsBufferWritten(VkBuffer buffer) const noexcept {
 }
 
 void Scheduler::AllocateNewContext() {
+    ++record_epoch;
     written_buffers.clear();
     all_buffers_written = false;
     // Enable counters once again. These are disabled when a command buffer is finished.
-    if (query_cache) {
-#if ANDROID
-        if (Settings::IsGPULevelHigh()) {
-            // This is problematic on Android, disable on GPU Normal.
-            query_cache->NotifySegment(true);
-        }
-#else
+    if (query_cache && videoSettings.resume_query_counters) {
         query_cache->NotifySegment(true);
-#endif
     }
 }
 
 void Scheduler::InvalidateState() {
+    ++record_epoch;
     state.graphics_pipeline = nullptr;
     state.rescaling_defined = false;
     state_tracker.InvalidateCommandBufferState();
 }
 
 void Scheduler::EndPendingOperations() {
-#if ANDROID
-    if (Settings::IsGPULevelHigh()) {
-        // This is problematic on Android, disable on GPU Normal.
-        // query_cache->DisableStreams();
-    }
-#else
-    // query_cache->DisableStreams();
-#endif
     if (query_cache) {
         query_cache->NotifySegment(false);
     }
@@ -368,7 +457,9 @@ void Scheduler::EndRenderPass() {
         query_cache->NotifyRenderPass(false);
     }
     Record([num_images = num_renderpass_images, images = renderpass_images,
-            ranges = renderpass_image_ranges](vk::CommandBuffer cmdbuf) {
+            ranges = renderpass_image_ranges,
+            counters_written = std::exchange(transform_feedback_counters_written, false)](
+               vk::CommandBuffer cmdbuf) {
         std::array<VkImageMemoryBarrier, 9> barriers;
         for (size_t i = 0; i < num_images; ++i) {
             barriers[i] = VkImageMemoryBarrier{
@@ -395,6 +486,18 @@ void Scheduler::EndRenderPass() {
                                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, nullptr, nullptr,
                                vk::Span(barriers.data(), num_images));
+        // A barrier recorded in a render pass orders only commands of that pass
+        if (counters_written) {
+            static constexpr VkMemoryBarrier COUNTER_BARRIER{
+                .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT,
+                .dstAccessMask = VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_READ_BIT_EXT,
+            };
+            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT,
+                                   VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT, 0,
+                                   COUNTER_BARRIER);
+        }
     });
     state.renderpass = nullptr;
     num_renderpass_images = 0;

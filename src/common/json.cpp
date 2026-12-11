@@ -296,7 +296,7 @@ bool JsonValue::asBool() const
     case JsonValueType::Real:
     {
         // According to JavaScript language zero or NaN is regarded as false
-        const auto value_classification = std::fpclassify(m_value.Real);
+        const int value_classification = std::fpclassify(m_value.Real);
         return value_classification != FP_ZERO && value_classification != FP_NAN;
     }
     default:
@@ -686,7 +686,7 @@ JsonValue & JsonValue::ResolveReference(const char * key)
         *this = JsonValue(JsonValueType::Object);
     }
     CZString actualKey(key, static_cast<unsigned>(strlen(key)), CZString::NoDuplication);
-    auto it = m_value.Map->lower_bound(actualKey);
+    ObjectValues::iterator it = m_value.Map->lower_bound(actualKey);
     if (it != m_value.Map->end() && (*it).first == actualKey)
     {
         return (*it).second;
@@ -706,7 +706,7 @@ JsonValue & JsonValue::ResolveReference(char const * key, char const * end)
         *this = JsonValue(JsonValueType::Object);
     }
     CZString actualKey(key, static_cast<unsigned>(end - key), CZString::DuplicateOnCopy);
-    auto it = m_value.Map->lower_bound(actualKey);
+    ObjectValues::iterator it = m_value.Map->lower_bound(actualKey);
     if (it != m_value.Map->end() && (*it).first == actualKey)
     {
         return (*it).second;
@@ -979,6 +979,13 @@ bool JsonReader::Parse(const char * beginDoc, const char * endDoc, JsonValue & r
 {
     m_begin = beginDoc;
     m_end = endDoc;
+    if (m_end - m_begin >= 3 &&
+        static_cast<unsigned char>(m_begin[0]) == 0xEF &&
+        static_cast<unsigned char>(m_begin[1]) == 0xBB &&
+        static_cast<unsigned char>(m_begin[2]) == 0xBF)
+    {
+        m_begin += 3;
+    }
     m_current = m_begin;
     m_errors.clear();
     while (!m_nodes.empty())
@@ -1642,7 +1649,7 @@ void JsonStyledWriter::WriteValue(const JsonValue & value)
         {
             WriteWithIndent("{");
             Indent();
-            auto it = members.begin();
+            JsonMembers::iterator it = members.begin();
             for (;;)
             {
                 const std::string & name = *it;

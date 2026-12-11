@@ -1,5 +1,7 @@
 #include "ui_presenter.h"
 #include <algorithm>
+#include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <yuzu_common/dynamic_library.h>
@@ -7,6 +9,11 @@
 
 #ifdef _WIN32
 extern "C" __declspec(dllimport) void * __stdcall GetModuleHandleW(const wchar_t * moduleName);
+extern "C" __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA(const char * name, char * buffer, unsigned long size);
+extern "C" __declspec(dllimport) int __stdcall SetEnvironmentVariableA(const char * name, const char * value);
+extern "C" __declspec(dllimport) unsigned long __stdcall GetLastError();
+extern "C" __declspec(dllimport) void __stdcall SetLastError(unsigned long error);
+constexpr unsigned long kErrorEnvvarNotFound = 203; // ERROR_ENVVAR_NOT_FOUND
 #endif
 
 #define NXEMU_PRESENTER_INSTANCE_FUNCTIONS(X)  \
@@ -90,6 +97,14 @@ struct WaylandSurfaceCreateInfo
     void * display;
     void * surface;
 };
+struct XlibSurfaceCreateInfo
+{
+    VkStructureType sType;
+    const void * pNext;
+    VkFlags flags;
+    void * display;
+    unsigned long window;
+};
 struct MetalSurfaceCreateInfo
 {
     VkStructureType sType;
@@ -99,13 +114,17 @@ struct MetalSurfaceCreateInfo
 };
 typedef VkResult(VKAPI_PTR * CreatePlatformSurface)(VkInstance instance, const void * createInfo, const VkAllocationCallbacks * allocator, VkSurfaceKHR * surface);
 
-#if defined(_WIN32)
-constexpr char kPlatformSurfaceExtension[] = "VK_KHR_win32_surface";
-#elif defined(__APPLE__)
-constexpr char kPlatformSurfaceExtension[] = "VK_EXT_metal_surface";
-#else
-constexpr char kPlatformSurfaceExtension[] = "VK_KHR_wayland_surface";
-#endif
+const char * PlatformSurfaceExtension(RenderWindowSystem system)
+{
+    switch (system)
+    {
+    case RenderWindowSystem::Windows: return "VK_KHR_win32_surface";
+    case RenderWindowSystem::Cocoa: return "VK_EXT_metal_surface";
+    case RenderWindowSystem::Wayland: return "VK_KHR_wayland_surface";
+    case RenderWindowSystem::X11: return "VK_KHR_xlib_surface";
+    default: return nullptr;
+    }
+}
 
 bool HasExtension(const std::vector<VkExtensionProperties> & extensions, const char * name)
 {
@@ -201,6 +220,81 @@ bool UiPresenter::Fail(const std::string & message)
     return false;
 }
 
+namespace
+{
+// Disables one implicit Vulkan layer while it lives, through the environment variable named in
+// the layer's manifest ("disable_environment"). A variable that already holds a value is left
+// alone: the layer is already off. Otherwise the original state, absent or empty, is restored.
+class ScopedLayerDisable
+{
+public:
+    explicit ScopedLayerDisable(const char * name) :
+        m_name(name)
+    {
+        const State state = Read(name);
+        if (state == State::Set)
+        {
+            return;
+        }
+        m_restoreEmpty = state == State::Empty;
+        m_changed = Write(name, "1");
+    }
+
+    ~ScopedLayerDisable()
+    {
+        if (m_changed)
+        {
+            Write(m_name, m_restoreEmpty ? "" : nullptr);
+        }
+    }
+
+    ScopedLayerDisable(const ScopedLayerDisable &) = delete;
+    ScopedLayerDisable & operator=(const ScopedLayerDisable &) = delete;
+
+private:
+    enum class State
+    {
+        Absent,
+        Empty,
+        Set,
+    };
+
+    static State Read(const char * name)
+    {
+#ifdef _WIN32
+        // The Vulkan loader reads the process environment, not the CRT copy.
+        char probe[2];
+        SetLastError(0);
+        if (GetEnvironmentVariableA(name, probe, sizeof(probe)) != 0)
+        {
+            return State::Set;
+        }
+        return GetLastError() == kErrorEnvvarNotFound ? State::Absent : State::Empty;
+#else
+        const char * value = std::getenv(name);
+        if (value == nullptr)
+        {
+            return State::Absent;
+        }
+        return value[0] != '\0' ? State::Set : State::Empty;
+#endif
+    }
+
+    static bool Write(const char * name, const char * value)
+    {
+#ifdef _WIN32
+        return SetEnvironmentVariableA(name, value) != 0;
+#else
+        return value != nullptr ? setenv(name, value, 1) == 0 : unsetenv(name) == 0;
+#endif
+    }
+
+    const char * m_name;
+    bool m_changed = false;
+    bool m_restoreEmpty = false;
+};
+} // namespace
+
 bool UiPresenter::CreateInstance()
 {
     m_library = std::make_unique<Common::DynamicLibrary>();
@@ -238,7 +332,12 @@ bool UiPresenter::CreateInstance()
     api.EnumerateInstanceExtensionProperties(nullptr, &count, available.data());
     available.resize(count);
 
-    std::vector<const char *> extensions = {VK_KHR_SURFACE_EXTENSION_NAME, kPlatformSurfaceExtension};
+    const char * platformSurfaceExtension = PlatformSurfaceExtension(m_window->WindowSystem());
+    if (platformSurfaceExtension == nullptr)
+    {
+        return Fail("The window system has no Vulkan surface");
+    }
+    std::vector<const char *> extensions = {VK_KHR_SURFACE_EXTENSION_NAME, platformSurfaceExtension};
     for (const char * extension : extensions)
     {
         if (!HasExtension(available, extension))
@@ -262,7 +361,19 @@ bool UiPresenter::CreateInstance()
     info.pApplicationInfo = &application;
     info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
     info.ppEnabledExtensionNames = extensions.data();
-    if (api.CreateInstance(&info, nullptr, &m_context.instance) != VK_SUCCESS)
+    VkResult created = VK_ERROR_INITIALIZATION_FAILED;
+    {
+        // Overlay layers that the Vulkan loader adds to every instance: RivaTuner (RTSS) on
+        // Windows, MangoHud on Linux. Keep them off this interface instance only; the game
+        // instance still gets them. The RTSS layer crashes the NVIDIA driver at the first game
+        // present once it has hooked both instances.
+        // Nothing else creates a Vulkan instance at this point of startup: the game instance comes
+        // later, once the window exists.
+        const ScopedLayerDisable noRtss{"DISABLE_RTSS_LAYER"};
+        const ScopedLayerDisable noMangoHud{"DISABLE_MANGOHUD"};
+        created = api.CreateInstance(&info, nullptr, &m_context.instance);
+    }
+    if (created != VK_SUCCESS)
     {
         m_context.instance = VK_NULL_HANDLE;
         return Fail("Unable to create a Vulkan instance");
@@ -301,6 +412,17 @@ bool UiPresenter::CreateSurface()
         const CreatePlatformSurface create = reinterpret_cast<CreatePlatformSurface>(m_api->GetInstanceProcAddr(instance, "vkCreateWaylandSurfaceKHR"));
         const WaylandSurfaceCreateInfo info{VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR, nullptr, 0, m_window->DisplayConnection(), m_window->RenderSurface()};
         if (create != nullptr && info.display != nullptr && info.surface != nullptr)
+        {
+            result = create(instance, &info, nullptr, &m_surface);
+        }
+        break;
+    }
+    case RenderWindowSystem::X11:
+    {
+        const CreatePlatformSurface create = reinterpret_cast<CreatePlatformSurface>(m_api->GetInstanceProcAddr(instance, "vkCreateXlibSurfaceKHR"));
+        const XlibSurfaceCreateInfo info{VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR, nullptr, 0, m_window->DisplayConnection(),
+                                         static_cast<unsigned long>(reinterpret_cast<uintptr_t>(m_window->RenderSurface()))};
+        if (create != nullptr && info.display != nullptr && info.window != 0)
         {
             result = create(instance, &info, nullptr, &m_surface);
         }

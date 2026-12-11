@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <optional>
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -14,9 +15,9 @@
 #include <thread>
 #include <list>
 #include <memory>
+#include <utility>
 
 #include "frontend/emu_window.h"
-#include "frontend/graphics_context.h"
 #include "yuzu_common/logging/log.h"
 #include "yuzu_common/nvdata.h"
 #include "yuzu_common/polyfill_thread.h"
@@ -48,7 +49,7 @@ class AsyncCdma
 public:
     AsyncCdma(Host1x::Host1x & host, std::function<void()> register_thread) :
         thread{[this, &host, register_thread = std::move(register_thread)] {
-            const auto stop = cancellation.get_token();
+            const std::stop_token stop = cancellation.get_token();
             register_thread();
             CDmaPusher pusher{host, stop};
             for (;;)
@@ -120,19 +121,33 @@ struct GPU::Impl :
     {
     }
 
-    // Stops every thread that calls back through GPU. GPU calls it before destroying
-    // this: during ~Impl, GPU::impl is already null.
+    // Stops every thread that calls back through GPU. Safe to call both during
+    // EmulationStopping(true) (before OS teardown joins guest threads) and from ~GPU().
     void Shutdown()
     {
+        std::scoped_lock shutdown_lock{shutdown_mutex};
         NotifyShutdown();
-        cdma_pushers.clear();
+        std::map<u32, std::shared_ptr<AsyncCdma>> pushers;
+        {
+            std::scoped_lock lock{cdma_mutex};
+            pushers.swap(cdma_pushers);
+        }
+        pushers.clear();
         composite_requests.Cancel();
         gpu_thread.StopThread();
+        {
+            // The GPU thread has stopped, so no queued sync request will run anymore.
+            // Drop them (they may reference waiters' stack frames) and release waiters.
+            std::scoped_lock lck{sync_request_mutex};
+            sync_requests.clear();
+            sync_requests_dropped = true;
+        }
+        sync_request_cv.notify_all();
     }
 
     std::shared_ptr<Control::ChannelState> CreateChannel(s32 channel_id)
     {
-        auto channel_state = std::make_shared<Tegra::Control::ChannelState>(channel_id);
+        std::shared_ptr<Tegra::Control::ChannelState> channel_state = std::make_shared<Tegra::Control::ChannelState>(channel_id);
         channels.emplace(channel_id, channel_state);
         scheduler->DeclareChannel(channel_state);
         return channel_state;
@@ -144,7 +159,7 @@ struct GPU::Impl :
         {
             return;
         }
-        auto it = channels.find(channel_id);
+        std::unordered_map<s32, std::shared_ptr<Tegra::Control::ChannelState>>::iterator it = channels.find(channel_id);
         ASSERT(it != channels.end());
         bound_channel = channel_id;
         current_channel = it->second.get();
@@ -159,7 +174,13 @@ struct GPU::Impl :
 
     void InitChannel(Control::ChannelState & to_init, uint64_t program_id)
     {
-        to_init.Init(gpu, program_id);
+        // Fixed by the first channel: a setting change between decode and execute would signal a fence twice or
+        // never, and an acquire across channels in different modes would skip its barrier
+        if (!signal_fences_at_decode)
+        {
+            signal_fences_at_decode = !videoSettings.fences_wait_for_gpu_thread && gpu.BackQueue().IsThreaded();
+        }
+        to_init.Init(gpu, program_id, *signal_fences_at_decode);
         to_init.BindRasterizer(rasterizer);
         rasterizer->InitializeChannel(to_init);
     }
@@ -200,7 +221,7 @@ struct GPU::Impl :
     void OnCommandListEnd()
     {
         rasterizer->ReleaseFences(false);
-        Settings::UpdateGPUAccuracy();
+        rasterizer->OnGuestSynchronization();
     }
 
     /// Request a host GPU memory flush from the CPU.
@@ -208,6 +229,10 @@ struct GPU::Impl :
     [[nodiscard]] uint64_t RequestSyncOperation(Func && action)
     {
         std::unique_lock lck{sync_request_mutex};
+        if (sync_requests_dropped)
+        {
+            return current_sync_fence.load(std::memory_order_relaxed);
+        }
         const uint64_t fence = last_sync_fence.fetch_add(1, std::memory_order_relaxed) + 1;
         sync_requests.emplace_back(std::forward<Func>(action));
         return fence;
@@ -222,14 +247,21 @@ struct GPU::Impl :
     void WaitForSyncOperation(const uint64_t fence)
     {
         std::unique_lock lck{sync_request_mutex};
-        sync_request_cv.wait(lck, [this, fence] { return CurrentSyncRequestFence() >= fence; });
+        sync_request_cv.wait(lck, [this, fence] {
+            return CurrentSyncRequestFence() >= fence || sync_requests_dropped;
+        });
+    }
+
+    bool HasTickWork() const
+    {
+        return last_sync_fence.load(std::memory_order_acquire) !=
+               current_sync_fence.load(std::memory_order_relaxed);
     }
 
     /// Tick pending requests within the GPU.
     void TickWork()
     {
-        if (last_sync_fence.load(std::memory_order_acquire) ==
-            current_sync_fence.load(std::memory_order_relaxed))
+        if (!HasTickWork())
         {
             return;
         }
@@ -237,7 +269,7 @@ struct GPU::Impl :
         std::unique_lock lck{sync_request_mutex};
         while (!sync_requests.empty())
         {
-            auto request = std::move(sync_requests.front());
+            std::function<void()> request = std::move(sync_requests.front());
             sync_requests.pop_front();
             lck.unlock();
             request();
@@ -340,15 +372,14 @@ struct GPU::Impl :
     void RendererFrameEndNotify()
     {
         m_modules.OperatingSystem().GameFrameEnd();
+#if defined(__ANDROID__) && defined(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
+        frame_notified = true;
+#endif
     }
 
-    /// Performs any additional setup necessary in order to begin GPU emulation.
-    /// This can be used to launch any necessary threads and register any necessary
-    /// core timing events.
     void Start()
     {
-        Settings::UpdateGPUAccuracy();
-        gpu_thread.StartThread(*renderer, renderer->Context(), *scheduler);
+        gpu_thread.StartThread(*renderer, *scheduler);
     }
 
     void NotifyShutdown()
@@ -364,7 +395,7 @@ struct GPU::Impl :
             for (auto & [id, worker] : cdma_pushers)
                 workers.push_back(worker);
         }
-        for (auto & worker : workers)
+        for (std::shared_ptr<AsyncCdma> & worker : workers)
             worker->Stop();
         composite_requests.RequestCancel();
     }
@@ -372,22 +403,6 @@ struct GPU::Impl :
     [[nodiscard]] bool IsPoweredOn() const
     {
         return m_modules.OperatingSystem().IsPoweredOn();
-    }
-
-    /// Obtain the CPU Context
-    void ObtainContext()
-    {
-        if (!cpu_context)
-        {
-            cpu_context = renderer->GetRenderWindow().CreateSharedContext();
-        }
-        cpu_context->MakeCurrent();
-    }
-
-    /// Release the CPU Context
-    void ReleaseContext()
-    {
-        cpu_context->DoneCurrent();
     }
 
     /// Push GPU command entries to be processed
@@ -421,7 +436,7 @@ struct GPU::Impl :
         std::shared_ptr<AsyncCdma> worker;
         {
             std::scoped_lock lock{cdma_mutex};
-            auto found = cdma_pushers.find(id);
+            std::map<u32, std::shared_ptr<AsyncCdma>>::iterator found = cdma_pushers.find(id);
             if (found == cdma_pushers.end()) return;
             worker = std::move(found->second);
             cdma_pushers.erase(found);
@@ -436,7 +451,7 @@ struct GPU::Impl :
 
     RasterizerDownloadArea OnCPURead(DAddr addr, uint64_t size)
     {
-        auto raster_area = rasterizer->GetFlushArea(addr, size);
+        RasterizerDownloadArea raster_area = rasterizer->GetFlushArea(addr, size);
         if (raster_area.preemtive)
         {
             return raster_area;
@@ -472,7 +487,7 @@ struct GPU::Impl :
         }
         if (gpu_thread.IsIdle())
         {
-            const auto access = rasterizer->ObserveSharedPage(addr, size);
+            const VideoCore::SharedPageAccess access = rasterizer->ObserveSharedPage(addr, size);
             if (access != VideoCore::SharedPageAccess::Flush)
             {
                 return access == VideoCore::SharedPageAccess::Deferred;
@@ -480,7 +495,7 @@ struct GPU::Impl :
         }
         bool deferred = false;
         const uint64_t fence = RequestSyncOperation([this, addr, size, &deferred]() {
-            const auto access = rasterizer->ObserveSharedPage(addr, size);
+            const VideoCore::SharedPageAccess access = rasterizer->ObserveSharedPage(addr, size);
             deferred = access == VideoCore::SharedPageAccess::Deferred;
             if (access != VideoCore::SharedPageAccess::Flush)
             {
@@ -515,7 +530,7 @@ struct GPU::Impl :
     {
         static const bool profile = std::getenv("NXEMU_NCE_READBACK_PROFILE") != nullptr;
         using Clock = std::chrono::steady_clock;
-        const auto started = profile ? Clock::now() : Clock::time_point{};
+        const Clock::time_point started = profile ? Clock::now() : Clock::time_point{};
         // Native access requires current data, without enabling permanent preemptive copies.
         const uint64_t fence = RequestSyncOperation([this, addr, size]() {
             // Publish CPU stores before reading back, without pretending that the GPU
@@ -531,8 +546,8 @@ struct GPU::Impl :
         if (profile) {
             static thread_local u64 calls{}, bytes{};
             static thread_local double wait_ms{};
-            static thread_local auto reported = Clock::now();
-            const auto now = Clock::now();
+            static thread_local Clock::time_point reported = Clock::now();
+            const Clock::time_point now = Clock::now();
             ++calls;
             bytes += size;
             wait_ms += std::chrono::duration<double, std::milli>(now - started).count();
@@ -558,6 +573,20 @@ struct GPU::Impl :
         return rasterizer->OnCPUWrite(addr, size);
     }
 
+    bool IsReadCachedOnlyForQueryResults(DAddr addr, uint64_t size)
+    {
+        return rasterizer->IsReadCachedOnlyForQueryResults(addr, size);
+    }
+    bool IsCachedOnlyForQueryResults(DAddr addr, uint64_t size)
+    {
+        return rasterizer->IsCachedOnlyForQueryResults(addr, size);
+    }
+
+    void WaitInPlaceReads(DAddr addr, uint64_t size)
+    {
+        rasterizer->WaitInPlaceReads(addr, size);
+    }
+
     /// Notify rasterizer that any caches of the specified region should be flushed and invalidated
     void FlushAndInvalidateRegion(DAddr addr, uint64_t size)
     {
@@ -573,7 +602,7 @@ struct GPU::Impl :
                     {
                         if (request->Signal())
                         {
-                            if (const auto event = gpu_thread.Wakeup().lock())
+                            if (const std::shared_ptr<VideoCommon::GPUThread::SynchState> event = gpu_thread.Wakeup().lock())
                             {
                                 event->NotifyComposite();
                             }
@@ -586,19 +615,19 @@ struct GPU::Impl :
                     }
                     // Fence callbacks run under the syncpoint guard; only mark readiness and wake.
                     const auto executer = [weak_request = std::weak_ptr{request}, wakeup = gpu_thread.Wakeup()] {
-                        if (const auto pending = weak_request.lock())
+                        if (const std::shared_ptr<VideoCommon::CompositeRequest> pending = weak_request.lock())
                         {
                             if (pending->Signal())
                             {
-                                if (const auto event = wakeup.lock())
+                                if (const std::shared_ptr<VideoCommon::GPUThread::SynchState> event = wakeup.lock())
                                 {
                                     event->NotifyComposite();
                                 }
                             }
                         }
                     };
-                    auto & syncpoint_manager = host1x.GetSyncpointManager();
-                    for (const auto & fence : composite_fences)
+                    Host1x::SyncpointManager & syncpoint_manager = host1x.GetSyncpointManager();
+                    for (const Service::Nvidia::NvFence & fence : composite_fences)
                     {
                         syncpoint_manager.RegisterGuestAction(fence.id, fence.value, executer);
                     }
@@ -623,15 +652,33 @@ struct GPU::Impl :
             return;
         }
         composite_requests.Composite([this](const auto& layers) {
+#if defined(__ANDROID__) && defined(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
+            frame_notified = false;
+#endif
             renderer->Composite(layers);
+#if defined(__ANDROID__) && defined(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
+            if (frame_complete_hook)
+            {
+                frame_complete_hook(frame_notified && !layers.empty()
+                    ? std::chrono::nanoseconds{layers.front().frame_interval_ns}
+                    : std::chrono::nanoseconds{});
+            }
+#endif
         });
     }
+
+#if defined(__ANDROID__) && defined(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
+    void SetFrameCompleteHook(std::function<void(std::chrono::nanoseconds)> hook)
+    {
+        frame_complete_hook = std::move(hook);
+    }
+#endif
 
     std::vector<u8> GetAppletCaptureBuffer()
     {
         std::vector<u8> out;
 
-        const auto wait_fence = RequestSyncOperation([&] { out = renderer->GetAppletCaptureBuffer(); });
+        const uint64_t wait_fence = RequestSyncOperation([&] { out = renderer->GetAppletCaptureBuffer(); });
         gpu_thread.TickGPU();
         WaitForSyncOperation(wait_fence);
 
@@ -643,6 +690,11 @@ struct GPU::Impl :
         rasterizer->OnCacheInvalidation(address, size);
     }
 
+    void OnCoarseCacheInvalidation(uint64_t address, uint32_t size) override
+    {
+        rasterizer->OnCoarseCacheInvalidation(address, size);
+    }
+
     void RegisterHostThread()
     {
         m_modules.OperatingSystem().RegisterHostThread();
@@ -652,10 +704,9 @@ struct GPU::Impl :
     GPU & gpu;
     Host1x::Host1x & host1x;
 
+    std::mutex shutdown_mutex;
     std::mutex cdma_mutex;
     std::map<u32, std::shared_ptr<AsyncCdma>> cdma_pushers;
-    std::unique_ptr<VideoCore::RendererBase> renderer;
-    VideoCore::RasterizerInterface * rasterizer = nullptr;
     const bool use_nvdec;
 
     s32 new_channel_id{1};
@@ -678,19 +729,29 @@ struct GPU::Impl :
     std::atomic<uint64_t> last_sync_fence{};
     std::mutex sync_request_mutex;
     std::condition_variable sync_request_cv;
+    bool sync_requests_dropped{};
 
     const bool is_async;
-
-    std::unique_ptr<Core::Frontend::GraphicsContext> cpu_context;
+    std::optional<bool> signal_fences_at_decode;
 
     std::unique_ptr<Tegra::Control::Scheduler> scheduler;
     std::unordered_map<s32, std::shared_ptr<Tegra::Control::ChannelState>> channels;
     Tegra::Control::ChannelState * current_channel;
     s32 bound_channel{-1};
 
+    // Destroy the renderer before channels and scheduler: its shutdown flushes and cache
+    // destructors still use their engines.
+    std::unique_ptr<VideoCore::RendererBase> renderer;
+    VideoCore::RasterizerInterface * rasterizer = nullptr;
+
     VideoCommon::CompositeRequestQueue composite_requests;
 
-    // Join the worker before destroying its scheduler, context, or pending requests.
+#if defined(__ANDROID__) && defined(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
+    bool frame_notified{};
+    std::function<void(std::chrono::nanoseconds)> frame_complete_hook;
+#endif
+
+    // Join the worker before destroying its scheduler, renderer, or pending requests.
     VideoCommon::GPUThread::ThreadManager gpu_thread;
 };
 
@@ -700,6 +761,11 @@ GPU::GPU(ISystemModules & modules, Tegra::Host1x::Host1x & host1x, bool is_async
 }
 
 GPU::~GPU()
+{
+    impl->Shutdown();
+}
+
+void GPU::Shutdown()
 {
     impl->Shutdown();
 }
@@ -762,6 +828,11 @@ uint64_t GPU::CurrentSyncRequestFence() const
 void GPU::WaitForSyncOperation(uint64_t fence)
 {
     return impl->WaitForSyncOperation(fence);
+}
+
+bool GPU::HasTickWork() const
+{
+    return impl->HasTickWork();
 }
 
 void GPU::TickWork()
@@ -851,6 +922,13 @@ void GPU::ProcessPendingComposite()
     impl->ProcessPendingComposite();
 }
 
+#if defined(__ANDROID__) && defined(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
+void GPU::SetFrameCompleteHook(std::function<void(std::chrono::nanoseconds)> hook)
+{
+    impl->SetFrameCompleteHook(std::move(hook));
+}
+#endif
+
 std::vector<u8> GPU::GetAppletCaptureBuffer()
 {
     return impl->GetAppletCaptureBuffer();
@@ -891,18 +969,12 @@ bool GPU::IsPoweredOn() const
     return impl->IsPoweredOn();
 }
 
-void GPU::ObtainContext()
-{
-    impl->ObtainContext();
-}
-
-void GPU::ReleaseContext()
-{
-    impl->ReleaseContext();
-}
-
-std::unique_lock<std::recursive_mutex> GPU::LockExecution() {
+ExecutionLock GPU::LockExecution() {
     return impl->gpu_thread.LockExecution();
+}
+
+VideoCommon::GPUThread::BackQueue& GPU::BackQueue() {
+    return impl->gpu_thread.Back();
 }
 
 void GPU::PushGPUEntries(s32 channel, Tegra::CommandList && entries)
@@ -930,6 +1002,43 @@ bool GPU::AwaitPendingResult(DAddr addr, u64 size, bool kick)
     return impl->AwaitPendingResult(addr, size, kick);
 }
 
+void GPU::WaitPendingResults(DAddr addr, u64 size)
+{
+    // Bounded: the GPU thread can be blocked on a semaphore this CPU core releases,
+    // or a backend's inline wait may hit its timeout if the host GPU stalls.
+    constexpr std::chrono::milliseconds max_wait{100};
+    const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+    if (!impl->AwaitPendingResult(addr, size, true))
+    {
+        return;
+    }
+    while (true)
+    {
+        if (std::chrono::steady_clock::now() - started >= max_wait)
+        {
+            LOG_WARNING(HW_GPU, "Query result at 0x{:x} still pending after {} ms, reading it stale", addr, max_wait.count());
+            return;
+        }
+        std::this_thread::yield();
+        if (!impl->AwaitPendingResult(addr, size, false))
+        {
+            return;
+        }
+    }
+}
+
+bool GPU::HasReadCachedProtectedDownloads() const
+{
+    return impl->rasterizer->HasReadCachedProtectedDownloads();
+}
+
+void GPU::WaitProtectedBufferDownloads(DAddr addr, u64 size)
+{
+    // Unbounded: the fencing thread publishes a committed download once the host GPU reaches its
+    // fence, which was submitted with it, so the wait never depends on this core
+    impl->rasterizer->WaitProtectedBufferDownloads(addr, size);
+}
+
 bool GPU::OnNativeCPURead(DAddr addr, u64 size, bool shared_page)
 {
     if (shared_page)
@@ -950,9 +1059,33 @@ void GPU::InvalidateRegion(DAddr addr, uint64_t size)
     impl->InvalidateRegion(addr, size);
 }
 
+uint64_t GPU::InvalidateRegionAhead(DAddr addr, uint64_t size)
+{
+    return impl->rasterizer != nullptr ? impl->rasterizer->OnCacheInvalidationAhead(addr, size) : 0;
+}
+
 bool GPU::OnCPUWrite(DAddr addr, uint64_t size)
 {
     return impl->OnCPUWrite(addr, size);
+}
+
+bool GPU::IsReadCachedOnlyForQueryResults(DAddr addr, uint64_t size)
+{
+    return impl->IsReadCachedOnlyForQueryResults(addr, size);
+}
+bool GPU::IsCachedOnlyForQueryResults(DAddr addr, uint64_t size)
+{
+    return impl->IsCachedOnlyForQueryResults(addr, size);
+}
+
+void GPU::WaitInPlaceReads(DAddr addr, uint64_t size)
+{
+    impl->WaitInPlaceReads(addr, size);
+}
+
+void GPU::WakeGpuThread()
+{
+    impl->gpu_thread.WakeForService();
 }
 
 void GPU::FlushAndInvalidateRegion(DAddr addr, uint64_t size)

@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <compare>
 #include <memory>
+#include <limits>
 #include <optional>
 #include <queue>
 #include <unordered_map>
@@ -13,6 +15,7 @@
 
 #include "yuzu_common/alignment.h"
 #include "yuzu_shader_recompiler/frontend/ir/basic_block.h"
+#include "yuzu_shader_recompiler/frontend/ir/breadth_first_search.h"
 #include "yuzu_shader_recompiler/frontend/ir/ir_emitter.h"
 #include "yuzu_shader_recompiler/frontend/ir/value.h"
 #include "yuzu_shader_recompiler/host_translate_info.h"
@@ -22,7 +25,7 @@ namespace Shader::Optimization {
 namespace {
 /// Address in constant buffers to the storage buffer descriptor
 struct StorageBufferAddr {
-    auto operator<=>(const StorageBufferAddr&) const noexcept = default;
+    std::strong_ordering operator<=>(const StorageBufferAddr&) const noexcept = default;
 
     u32 index;
     u32 offset;
@@ -64,6 +67,10 @@ struct StorageInfo {
     // root and bias, including why a search must keep the global-memory path.
     std::unordered_map<const IR::Inst*, TrackingResult> biased_tracks;
     std::unordered_map<const IR::Inst*, TrackingResult> unbiased_tracks;
+    /// Accesses through pointers loaded from a storage buffer stay global and are searched in
+    /// the pointer windows the host binds (HostTranslateInfo::support_pointer_windows)
+    bool pointer_windows{};
+    StorageBufferSet pointer_tables;
 };
 
 /// Returns true when the instruction is a global memory instruction
@@ -94,6 +101,7 @@ bool IsGlobalMemory(const IR::Inst& inst) {
     case IR::Opcode::GlobalAtomicOr32:
     case IR::Opcode::GlobalAtomicXor32:
     case IR::Opcode::GlobalAtomicExchange32:
+    case IR::Opcode::GlobalAtomicCompareExchange32:
     case IR::Opcode::GlobalAtomicIAdd64:
     case IR::Opcode::GlobalAtomicSMin64:
     case IR::Opcode::GlobalAtomicUMin64:
@@ -103,6 +111,7 @@ bool IsGlobalMemory(const IR::Inst& inst) {
     case IR::Opcode::GlobalAtomicOr64:
     case IR::Opcode::GlobalAtomicXor64:
     case IR::Opcode::GlobalAtomicExchange64:
+    case IR::Opcode::GlobalAtomicCompareExchange64:
     case IR::Opcode::GlobalAtomicIAdd32x2:
     case IR::Opcode::GlobalAtomicSMin32x2:
     case IR::Opcode::GlobalAtomicUMin32x2:
@@ -112,6 +121,7 @@ bool IsGlobalMemory(const IR::Inst& inst) {
     case IR::Opcode::GlobalAtomicOr32x2:
     case IR::Opcode::GlobalAtomicXor32x2:
     case IR::Opcode::GlobalAtomicExchange32x2:
+    case IR::Opcode::GlobalAtomicCompareExchange32x2:
     case IR::Opcode::GlobalAtomicAddF32:
     case IR::Opcode::GlobalAtomicAddF16x2:
     case IR::Opcode::GlobalAtomicAddF32x2:
@@ -146,6 +156,7 @@ bool IsGlobalMemoryWrite(const IR::Inst& inst) {
     case IR::Opcode::GlobalAtomicOr32:
     case IR::Opcode::GlobalAtomicXor32:
     case IR::Opcode::GlobalAtomicExchange32:
+    case IR::Opcode::GlobalAtomicCompareExchange32:
     case IR::Opcode::GlobalAtomicIAdd64:
     case IR::Opcode::GlobalAtomicSMin64:
     case IR::Opcode::GlobalAtomicUMin64:
@@ -155,6 +166,7 @@ bool IsGlobalMemoryWrite(const IR::Inst& inst) {
     case IR::Opcode::GlobalAtomicOr64:
     case IR::Opcode::GlobalAtomicXor64:
     case IR::Opcode::GlobalAtomicExchange64:
+    case IR::Opcode::GlobalAtomicCompareExchange64:
     case IR::Opcode::GlobalAtomicIAdd32x2:
     case IR::Opcode::GlobalAtomicSMin32x2:
     case IR::Opcode::GlobalAtomicUMin32x2:
@@ -164,6 +176,7 @@ bool IsGlobalMemoryWrite(const IR::Inst& inst) {
     case IR::Opcode::GlobalAtomicOr32x2:
     case IR::Opcode::GlobalAtomicXor32x2:
     case IR::Opcode::GlobalAtomicExchange32x2:
+    case IR::Opcode::GlobalAtomicCompareExchange32x2:
     case IR::Opcode::GlobalAtomicAddF32:
     case IR::Opcode::GlobalAtomicAddF16x2:
     case IR::Opcode::GlobalAtomicAddF32x2:
@@ -230,6 +243,8 @@ IR::Opcode GlobalToStorage(IR::Opcode opcode) {
         return IR::Opcode::StorageAtomicXor32;
     case IR::Opcode::GlobalAtomicExchange32:
         return IR::Opcode::StorageAtomicExchange32;
+    case IR::Opcode::GlobalAtomicCompareExchange32:
+        return IR::Opcode::StorageAtomicCompareExchange32;
     case IR::Opcode::GlobalAtomicIAdd64:
         return IR::Opcode::StorageAtomicIAdd64;
     case IR::Opcode::GlobalAtomicSMin64:
@@ -248,6 +263,8 @@ IR::Opcode GlobalToStorage(IR::Opcode opcode) {
         return IR::Opcode::StorageAtomicXor64;
     case IR::Opcode::GlobalAtomicExchange64:
         return IR::Opcode::StorageAtomicExchange64;
+    case IR::Opcode::GlobalAtomicCompareExchange64:
+        return IR::Opcode::StorageAtomicCompareExchange64;
     case IR::Opcode::GlobalAtomicIAdd32x2:
         return IR::Opcode::StorageAtomicIAdd32x2;
     case IR::Opcode::GlobalAtomicSMin32x2:
@@ -266,6 +283,8 @@ IR::Opcode GlobalToStorage(IR::Opcode opcode) {
         return IR::Opcode::StorageAtomicXor32x2;
     case IR::Opcode::GlobalAtomicExchange32x2:
         return IR::Opcode::StorageAtomicExchange32x2;
+    case IR::Opcode::GlobalAtomicCompareExchange32x2:
+        return IR::Opcode::StorageAtomicCompareExchange32x2;
     case IR::Opcode::GlobalAtomicAddF32:
         return IR::Opcode::StorageAtomicAddF32;
     case IR::Opcode::GlobalAtomicAddF16x2:
@@ -315,7 +334,14 @@ std::optional<LowAddrInfo> TrackLowAddress(IR::Inst* inst) {
         if (!imm_offset_value.IsImmediate()) {
             return std::nullopt;
         }
-        imm_offset = static_cast<s32>(static_cast<s64>(imm_offset_value.U64()));
+        // An offset that does not fit 32 bits would be cut to another value and rebase the
+        // access at the wrong place in its storage buffer: keep such an access global.
+        const s64 offset = static_cast<s64>(imm_offset_value.U64());
+        if (offset < s64{std::numeric_limits<s32>::min()} ||
+            offset > s64{std::numeric_limits<s32>::max()}) {
+            return std::nullopt;
+        }
+        imm_offset = static_cast<s32>(offset);
         const IR::U64 iadd_addr{addr_inst->Arg(0)};
         if (iadd_addr.IsImmediate()) {
             return std::nullopt;
@@ -441,18 +467,18 @@ std::optional<StorageBufferAddr> TrackImpl(const IR::Value& value, const Bias* b
     std::queue<const IR::Inst*> pending;
     const auto enqueue = [&](const IR::Value& arg) {
         if (arg.IsImmediate()) return;
-        const auto* inst = arg.InstRecursive();
+        const IR::Inst* inst = arg.InstRecursive();
         if (mark_visited(inst)) {
             pending.push(inst);
         }
     };
     enqueue(value);
     while (!pending.empty()) {
-        const auto* inst = pending.front();
+        const IR::Inst* inst = pending.front();
         pending.pop();
         if (const auto result = pred(inst)) return result;
         if (inst->GetOpcode() == IR::Opcode::SelectU32 || inst->GetOpcode() == IR::Opcode::Phi) {
-            auto cached = state.selections.find(inst);
+            std::unordered_map<const IR::Inst*, std::optional<StorageBufferAddr>>::iterator cached = state.selections.find(inst);
             if (cached == state.selections.end()) {
                 // Cyclic/very deep SSA merges remain on the global-memory path.
                 if (state.active.size() >= 64 || !state.active.insert(inst).second) {
@@ -463,7 +489,7 @@ std::optional<StorageBufferAddr> TrackImpl(const IR::Value& value, const Bias* b
                 bool mismatch = false;
                 const size_t begin = inst->GetOpcode() == IR::Opcode::SelectU32 ? 1 : 0;
                 for (size_t arg = begin; arg < inst->NumArgs(); ++arg) {
-                    const auto& incoming = inst->Arg(arg);
+                    const IR::Value& incoming = inst->Arg(arg);
                     // Phi(base, self) preserves the incoming pointer across the loop.
                     // Ignore only identity copies of this exact phi; arithmetic,
                     // mutually recursive merges and loaded pointers remain conservative.
@@ -472,7 +498,7 @@ std::optional<StorageBufferAddr> TrackImpl(const IR::Value& value, const Bias* b
                         incoming.InstRecursive() == inst) {
                         continue;
                     }
-                    const auto branch = TrackImpl(incoming, bias, indirect_pointer, state);
+                    const std::optional<StorageBufferAddr> branch = TrackImpl(incoming, bias, indirect_pointer, state);
                     if (!branch || (common && *common != *branch)) {
                         mismatch = true;
                         break;
@@ -509,16 +535,40 @@ std::optional<StorageBufferAddr> Track(const IR::Value& value, const Bias* bias,
     return TrackImpl(value, bias, indirect_pointer, state);
 }
 
+// NVN puts storage buffers in a specific range, we have to bias towards these addresses to
+// avoid getting false positives
+constexpr Bias nvn_bias{
+    .index = 0,
+    .offset_begin = 0x110,
+    .offset_end = 0x610,
+    .alignment = 16,
+};
+
+/// The storage buffer a global access's address was loaded from, when that address is a pointer
+/// read from memory rather than an offset into a storage buffer
+std::optional<StorageBufferAddr> TrackPointerTable(const IR::U32& low_addr) {
+    const std::optional pointer_load{
+        IR::BreadthFirstSearch(low_addr, [](const IR::Inst* inst) -> std::optional<IR::Inst*> {
+            if (IsGlobalMemory(*inst) && !IsGlobalMemoryWrite(*inst)) {
+                return const_cast<IR::Inst*>(inst);
+            }
+            return std::nullopt;
+        })};
+    if (!pointer_load) {
+        return std::nullopt;
+    }
+    const std::optional<LowAddrInfo> table_addr{TrackLowAddress(*pointer_load)};
+    if (!table_addr) {
+        return std::nullopt;
+    }
+    if (const std::optional table{Track(table_addr->value, &nvn_bias)}) {
+        return table;
+    }
+    return Track(table_addr->value, nullptr);
+}
+
 /// Collects the storage buffer used by a global memory instruction and the instruction itself
 void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) {
-    // NVN puts storage buffers in a specific range, we have to bias towards these addresses to
-    // avoid getting false positives
-    static constexpr Bias nvn_bias{
-        .index = 0,
-        .offset_begin = 0x110,
-        .offset_end = 0x610,
-        .alignment = 16,
-    };
     // Track the low address of the instruction
     const std::optional<LowAddrInfo> low_addr_info{TrackLowAddress(&inst)};
     if (!low_addr_info) {
@@ -540,7 +590,7 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) 
         if (const auto found = cache.find(root); found != cache.end()) {
             return found->second;
         }
-        const auto result = track();
+        const TrackingResult result = track();
         cache.emplace(root, result);
         return result;
     };
@@ -548,10 +598,20 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) 
         cached_track(&nvn_bias, info.biased_tracks).buffer};
     if (!storage_buffer) {
         // If it fails, track without a bias
-        const auto unbiased = cached_track(nullptr, info.unbiased_tracks);
+        const TrackingResult unbiased = cached_track(nullptr, info.unbiased_tracks);
         const bool indirect_pointer = unbiased.indirect_pointer;
         storage_buffer = unbiased.buffer;
         if (!storage_buffer) {
+            // Nintendo Switch Sports resets its indirect draw arguments through pointers loaded
+            // from a table, a storage buffer: no bound buffer holds them, so the fallbacks alone
+            // dropped every reset and the counts grew until a draw hung the GPU. The host binds
+            // windows over what the table points to, and the access searches them.
+            if (indirect_pointer && info.pointer_windows) {
+                if (const std::optional table{TrackPointerTable(low_addr)}) {
+                    info.pointer_tables.insert(*table);
+                    return;
+                }
+            }
             // If that also fails, use NVN fallbacks
             if (indirect_pointer) {
                 LOG_INFO(Shader, "Storage buffer pointer loaded from memory; "
@@ -601,7 +661,7 @@ IR::U32 StorageOffset(IR::Block& block, IR::Inst& inst, StorageBufferAddr buffer
 void ReplaceLoad(IR::Block& block, IR::Inst& inst, const IR::U32& storage_index,
                  const IR::U32& offset) {
     const IR::Opcode new_opcode{GlobalToStorage(inst.GetOpcode())};
-    const auto it{IR::Block::InstructionList::s_iterator_to(inst)};
+    const IR::Block::iterator it{IR::Block::InstructionList::s_iterator_to(inst)};
     const IR::Value value{&*block.PrependNewInst(it, new_opcode, {storage_index, offset})};
     inst.ReplaceUsesWith(value);
 }
@@ -610,7 +670,7 @@ void ReplaceLoad(IR::Block& block, IR::Inst& inst, const IR::U32& storage_index,
 void ReplaceWrite(IR::Block& block, IR::Inst& inst, const IR::U32& storage_index,
                   const IR::U32& offset) {
     const IR::Opcode new_opcode{GlobalToStorage(inst.GetOpcode())};
-    const auto it{IR::Block::InstructionList::s_iterator_to(inst)};
+    const IR::Block::iterator it{IR::Block::InstructionList::s_iterator_to(inst)};
     block.PrependNewInst(it, new_opcode, {storage_index, offset, inst.Arg(1)});
     inst.Invalidate();
 }
@@ -619,9 +679,18 @@ void ReplaceWrite(IR::Block& block, IR::Inst& inst, const IR::U32& storage_index
 void ReplaceAtomic(IR::Block& block, IR::Inst& inst, const IR::U32& storage_index,
                    const IR::U32& offset) {
     const IR::Opcode new_opcode{GlobalToStorage(inst.GetOpcode())};
-    const auto it{IR::Block::InstructionList::s_iterator_to(inst)};
+    const IR::Block::iterator it{IR::Block::InstructionList::s_iterator_to(inst)};
     const IR::Value value{
         &*block.PrependNewInst(it, new_opcode, {storage_index, offset, inst.Arg(1)})};
+    inst.ReplaceUsesWith(value);
+}
+
+void ReplaceAtomicCompareExchange(IR::Block& block, IR::Inst& inst, const IR::U32& storage_index,
+                                  const IR::U32& offset) {
+    const IR::Opcode new_opcode{GlobalToStorage(inst.GetOpcode())};
+    const IR::Block::iterator it{IR::Block::InstructionList::s_iterator_to(inst)};
+    const IR::Value value{&*block.PrependNewInst(
+        it, new_opcode, {storage_index, offset, inst.Arg(1), inst.Arg(2)})};
     inst.ReplaceUsesWith(value);
 }
 
@@ -682,6 +751,10 @@ void Replace(IR::Block& block, IR::Inst& inst, const IR::U32& storage_index,
     case IR::Opcode::GlobalAtomicMaxF16x2:
     case IR::Opcode::GlobalAtomicMaxF32x2:
         return ReplaceAtomic(block, inst, storage_index, offset);
+    case IR::Opcode::GlobalAtomicCompareExchange32:
+    case IR::Opcode::GlobalAtomicCompareExchange64:
+    case IR::Opcode::GlobalAtomicCompareExchange32x2:
+        return ReplaceAtomicCompareExchange(block, inst, storage_index, offset);
     default:
         throw InvalidArgument("Invalid global memory opcode {}", inst.GetOpcode());
     }
@@ -690,6 +763,7 @@ void Replace(IR::Block& block, IR::Inst& inst, const IR::U32& storage_index,
 
 void GlobalMemoryToStorageBufferPass(IR::Program& program, const HostTranslateInfo& host_info) {
     StorageInfo info;
+    info.pointer_windows = host_info.support_pointer_windows && program.stage != Stage::Compute;
     for (IR::Block* const block : program.post_order_blocks) {
         for (IR::Inst& inst : block->Instructions()) {
             if (!IsGlobalMemory(inst)) {
@@ -697,6 +771,16 @@ void GlobalMemoryToStorageBufferPass(IR::Program& program, const HostTranslateIn
             }
             CollectStorageBuffers(*block, inst, info);
         }
+    }
+    for (const StorageBufferAddr& table : info.pointer_tables) {
+        boost::container::static_vector<PointerTableDescriptor, 4>& tables{program.info.pointer_table_descriptors};
+        if (tables.size() == tables.capacity()) {
+            LOG_WARNING(Shader, "Too many pointer tables, ignoring cbuf{}+{:#x}", table.index,
+                        table.offset);
+            continue;
+        }
+        tables.push_back({.cbuf_index = table.index, .cbuf_offset = table.offset});
+        program.info.uses_pointer_windows = true;
     }
     for (const StorageBufferAddr& storage_buffer : info.set) {
         program.info.storage_buffers_descriptors.push_back({
@@ -708,7 +792,7 @@ void GlobalMemoryToStorageBufferPass(IR::Program& program, const HostTranslateIn
     }
     for (const StorageInst& storage_inst : info.to_replace) {
         const StorageBufferAddr storage_buffer{storage_inst.storage_buffer};
-        const auto it{info.set.find(storage_inst.storage_buffer)};
+        const StorageBufferSet::iterator it{info.set.find(storage_inst.storage_buffer)};
         const IR::U32 index{IR::Value{static_cast<u32>(info.set.index_of(it))}};
         IR::Block* const block{storage_inst.block};
         IR::Inst* const inst{storage_inst.inst};
@@ -730,18 +814,29 @@ static u32 Add(Descriptors& descriptors, const Descriptor& desc, Func&& pred) {
 }
 
 void JoinStorageInfo(Info& base, Info& source) {
-    auto& descriptors = base.storage_buffers_descriptors;
-    for (auto& desc : source.storage_buffers_descriptors) {
-        auto it{std::ranges::find_if(descriptors, [&desc](const auto& existing) {
+    boost::container::static_vector<StorageBufferDescriptor, Info::MAX_SSBOS>& descriptors = base.storage_buffers_descriptors;
+    for (StorageBufferDescriptor& desc : source.storage_buffers_descriptors) {
+        boost::container::static_vector<StorageBufferDescriptor, Info::MAX_SSBOS>::iterator it{std::ranges::find_if(descriptors, [&desc](const auto& existing) {
             return desc.cbuf_index == existing.cbuf_index &&
-                   desc.cbuf_offset == existing.cbuf_offset && desc.count == existing.count;
+                   desc.cbuf_offset == existing.cbuf_offset && desc.count == existing.count &&
+                   desc.is_pointer_window == existing.is_pointer_window;
         })};
         if (it != descriptors.end()) {
+            const bool written_directly = (it->is_written && !it->untracked_writes_only) ||
+                                          (desc.is_written && !desc.untracked_writes_only);
             it->is_written |= desc.is_written;
+            it->untracked_writes_only = it->is_written && !written_directly;
             continue;
         }
         descriptors.push_back(desc);
     }
+    for (const PointerTableDescriptor& table : source.pointer_table_descriptors) {
+        boost::container::static_vector<PointerTableDescriptor, 4>& tables{base.pointer_table_descriptors};
+        if (std::ranges::find(tables, table) == tables.end() && tables.size() < tables.capacity()) {
+            tables.push_back(table);
+        }
+    }
+    base.uses_pointer_windows |= source.uses_pointer_windows;
 }
 
 } // namespace Shader::Optimization

@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <nxemu/ui/i18n/translation.h>
 #include <string_view>
+#include <nxemu-core/settings/accuracy_settings.h>
 #include <nxemu-core/settings/core_settings.h>
 #include <nxemu-core/settings/identifiers.h>
 #include <nxemu-core/settings/settings.h>
@@ -18,6 +19,7 @@
 #include <nxemu-module-spec/cpu.h>
 #include <nxemu-module-spec/operating_system.h>
 #include <nxemu-module-spec/video.h>
+#include <nxemu-input/input_settings_identifiers.h>
 #include <nxemu-os/os_settings_identifiers.h>
 #include <nxemu-os/os_types.h>
 #include <nxemu-video/video_settings_identifiers.h>
@@ -31,7 +33,7 @@ using namespace SettingsControls;
 namespace
 {
 constexpr const char * kTabs[] = {"graphics", "system", "application", "shortcuts"};
-constexpr const char * kDebugTabs[] = {"debug-graphics", "debug-system", "debug-applets", "debug-log"};
+constexpr const char * kDebugTabs[] = {"debug-accuracy", "debug-graphics", "debug-system", "debug-applets", "debug-overlay", "debug-log"};
 constexpr const char * kHotkeyPrefix = "hotkey:";
 constexpr const char * kTogglePrefix = "toggle:";
 constexpr const char * kTabPrefix = "tab:";
@@ -54,13 +56,20 @@ struct Toggle
     const char * setting;
     Store store;
     bool live; // a running game takes the change; otherwise it reads the setting when it starts
+    bool invert = false; // visual switch is ON when the stored setting is false
 };
 
 constexpr Toggle kToggles[] = {
     {"gpu-sync", NXVideoSetting::SystemGpuCommandSynchronization, Store::Module, true},
-    {"fast-readback", NXVideoSetting::FastGpuReadback, Store::Module, true},
+    {"split-gpu-thread", NXVideoSetting::SystemSplitGpuThread, Store::Module, false},
+    {"strict-compute", NXVideoSetting::SystemStrictComputeOrdering, Store::Module, true},
+    {"untracked-writes", NXVideoSetting::SystemSkipUntrackedStoreReadback, Store::Module, false},
     {"reactive-flushing", NXVideoSetting::SystemEnableReactiveFlushing, Store::Module, false},
-    {"feedback-loops", NXVideoSetting::SystemBarrierFeedbackLoops, Store::Module, false},
+    {"background-readbacks", NXVideoSetting::SystemBackgroundGpuReadbacks, Store::Module, true},
+    {"skip-readback-wait", NXVideoSetting::SystemSkipReadbackWait, Store::Module, true},
+    {"feedback-loops", NXVideoSetting::SystemBarrierFeedbackLoops, Store::Module, false, true},
+    {"fast-shader-math", NXVideoSetting::SystemFastShaderMath, Store::Module, false},
+    {"skip-conditional-render-wait", NXVideoSetting::SystemSkipConditionalRenderWait, Store::Module, false},
     {"fast-gpu-time", NXVideoSetting::SystemFastGPUTime, Store::Module, true},
     {"video-framerate", NXVideoSetting::SystemSyncToFramerateOfVideoPlayback, Store::Module, false},
     {"disk-cache", NXVideoSetting::SystemUseDiskPipelineCache, Store::Module, false},
@@ -73,8 +82,11 @@ constexpr Toggle kToggles[] = {
     {"limit", NXOsSetting::UseSpeedLimit, Store::Module, true},
     {"multicore", NXOsSetting::SystemUseMultiCore, Store::Module, false},
     {"cpu-hle", NXOsSetting::SystemCpuHleSynchronization, Store::Module, false},
-    {"vibration", NXOsSetting::SystemVibrationEnabled, Store::Module, true},
-    {"accurate-vibration", NXOsSetting::SystemEnableAccurateVibrations, Store::Module, true},
+    {"native-zstd", NXOsSetting::SystemNativeZstd, Store::Module, false},
+    {"vibration", NXInputSetting::SystemVibrationEnabled, Store::Module, true},
+    {"accurate-vibration", NXInputSetting::SystemEnableAccurateVibrations, Store::Module, true},
+    {"direct-keyboard", NXOsSetting::SystemKeyboardEnabled, Store::Module, true},
+    {"airplane-mode", NXOsSetting::AirplaneMode, Store::Module, true},
     {"start-fullscreen", NXUISetting::StartGamesInFullscreen, Store::Interface, true},
     {"start-ui-hidden", NXUISetting::StartGamesWithUiHidden, Store::Interface, true},
     {"confirm-stop", NXUISetting::ConfirmBeforeStopping, Store::Interface, true},
@@ -82,6 +94,38 @@ constexpr Toggle kToggles[] = {
     {"debug-settings", NXCoreSetting::DebugSettingsEnabled, Store::Core, false},
     {"cpu-backend-info", NXUISetting::ShowCpuBackend, Store::Interface, true},
     {"log-console", NXCoreSetting::ShowLogConsole, Store::Core, true},
+    {"perf-history", NXUISetting::PerformanceHistory, Store::Interface, true},
+    {"perf-range", NXUISetting::PerformanceRange, Store::Interface, true},
+    {"perf-frame-time", NXUISetting::PerformanceFrameTime, Store::Interface, true},
+    {"perf-longest", NXUISetting::PerformanceLongest, Store::Interface, true},
+    {"perf-speed", NXUISetting::PerformanceSpeed, Store::Interface, true},
+    {"perf-processor", NXUISetting::PerformanceProcessor, Store::Interface, true},
+    {"perf-memory", NXUISetting::PerformanceMemory, Store::Interface, true},
+    {"perf-frame-graph", NXUISetting::PerformanceFrameGraph, Store::Interface, true},
+    {"perf-lows", NXUISetting::PerformanceLows, Store::Interface, true},
+    {"perf-gpu-time", NXUISetting::PerformanceGpuTime, Store::Interface, true},
+    {"perf-graphics", NXUISetting::PerformanceGraphics, Store::Interface, true},
+    {"perf-system", NXUISetting::PerformanceSystem, Store::Interface, true},
+    {"perf-hardware", NXUISetting::PerformanceHardware, Store::Interface, true},
+};
+
+struct GpuBehavior
+{
+    const char * id;
+    GpuAccuracyFeature feature;
+};
+
+constexpr GpuBehavior kGpuBehaviors[] = {
+    {"custom-check-modified-textures", GpuAccuracyFeature::CheckModifiedTextures},
+    {"custom-wait-for-async-flush", GpuAccuracyFeature::WaitForAsyncFlush},
+    {"custom-precise-occlusion-queries", GpuAccuracyFeature::PreciseOcclusionQueries},
+    {"custom-accurate-conditional-rendering", GpuAccuracyFeature::AccurateConditionalRendering},
+    {"custom-resume-query-counters", GpuAccuracyFeature::ResumeQueryCounters},
+    {"custom-use-calculated-index-bounds", GpuAccuracyFeature::UseCalculatedIndexBounds},
+    {"custom-safe-dma-reads", GpuAccuracyFeature::SafeDmaReads},
+    {"custom-exact-readback", GpuAccuracyFeature::ExactReadback},
+    {"custom-fences-wait-for-gpu-thread", GpuAccuracyFeature::FencesWaitForGpuThread},
+    {"custom-patches-wait-for-gpu-fences", GpuAccuracyFeature::PatchesWaitForGpuFences},
 };
 
 // A list of the page whose setting is a number.
@@ -91,49 +135,32 @@ struct List
     const char * setting;
     bool live;
     Choices (*choices)();
+    bool interface = false; // saved with the settings of the interface
+    bool offersUseSystemSetting = false;
 };
-
-Choices AntiAliasings()
-{
-    return {
-        Numbered(Tr("None"), static_cast<int>(AntiAliasing::None), Tr("The picture as the game draws it.")),
-        Numbered("FXAA", static_cast<int>(AntiAliasing::Fxaa), Tr("Light work, a little blur. The steadier picture at low resolutions.")),
-#ifdef NXEMU_ENABLE_INTEL_CMAA2
-        Numbered("Intel CMAA2 (Vulkan, experimental)", static_cast<int>(AntiAliasing::Cmaa2Intel), Tr("Intel CMAA2 compute anti-aliasing. Vulkan only.")),
-#endif
-        Numbered("SMAA High", static_cast<int>(AntiAliasing::SmaaHigh), Tr("Morphological anti-aliasing with three graphics passes.")),
-        Numbered("SMAA Ultra", static_cast<int>(AntiAliasing::Smaa), Tr("The best picture, for more work.")),
-    };
-}
-
-Choices Anisotropies()
-{
-    return {
-        Numbered(Tr("Automatic"), static_cast<int>(AnisotropyMode::Automatic), Tr("Follows the resolution chosen.")),
-        Numbered(Tr("As the game asks"), static_cast<int>(AnisotropyMode::Default), Tr("What the console would do.")),
-        Numbered("2x", static_cast<int>(AnisotropyMode::X2), {}),
-        Numbered("4x", static_cast<int>(AnisotropyMode::X4), {}),
-        Numbered("8x", static_cast<int>(AnisotropyMode::X8), {}),
-        Numbered("16x", static_cast<int>(AnisotropyMode::X16), Tr("The sharpest. Light work for most graphics devices.")),
-    };
-}
 
 Choices Accuracies()
 {
-    return {
+    Choices choices = {
+        Numbered(Tr("Automatic"), static_cast<int>(GpuAccuracy::Automatic), Tr("Use the recommended settings for this game.")),
         Numbered(Tr("Normal"), static_cast<int>(GpuAccuracy::Normal), Tr("The fastest. Most games look right; particles often do not.")),
         Numbered(Tr("High"), static_cast<int>(GpuAccuracy::High), Tr("What some games need to look right. Some need it from their start.")),
         Numbered(Tr("Extreme"), static_cast<int>(GpuAccuracy::Extreme), Tr("Slow: to look for a fault.")),
     };
+    if (SettingsStore::GetInstance().DebugSettingsEnabled())
+    {
+        choices.push_back(Numbered(Tr("Custom"), static_cast<int>(GpuAccuracy::Custom), Tr("The behaviors chosen in the debug settings.")));
+    }
+    return choices;
 }
 
 // In the order the video module numbers them.
 Choices MemoryReads()
 {
     return {
-        Numbered(Tr("As the accuracy level"), 0, Tr("Safe when the accuracy level is High or Extreme.")),
-        Numbered(Tr("Unsafe"), 1, Tr("Faster.")),
-        Numbered(Tr("Safe"), 2, Tr("Steadier: it fixes some games.")),
+        Numbered(Tr("As the accuracy level"), static_cast<int>(DmaAccuracy::Default), Tr("Safe when the accuracy level is High or Extreme.")),
+        Numbered(Tr("Unsafe"), static_cast<int>(DmaAccuracy::Unsafe), Tr("Faster.")),
+        Numbered(Tr("Safe"), static_cast<int>(DmaAccuracy::Safe), Tr("Steadier: it fixes some games.")),
     };
 }
 
@@ -163,6 +190,18 @@ Choices VramUsages()
     };
 }
 
+Choices GraphicsApis()
+{
+    return {
+#ifdef __APPLE__
+        Numbered("Metal", static_cast<int>(RendererBackend::Metal), Tr("The default on macOS. Draws with Metal directly.")),
+        Numbered("Vulkan (MoltenVK)", static_cast<int>(RendererBackend::Vulkan), Tr("Compatibility fallback through MoltenVK.")),
+#else
+        Numbered("Vulkan", static_cast<int>(RendererBackend::Vulkan), Tr("The usual choice.")),
+#endif
+    };
+}
+
 Choices VideoDecodings()
 {
     return {
@@ -189,8 +228,7 @@ Choices ProcessorAccuracies()
     return {
         Numbered(Tr("Automatic"), static_cast<int>(CpuAccuracy::Auto), Tr("The usual choice.")),
         Numbered(Tr("Accurate"), static_cast<int>(CpuAccuracy::Accurate), Tr("Slower: for a game that misbehaves.")),
-        Numbered(Tr("Unsafe"), static_cast<int>(CpuAccuracy::Unsafe), Tr("Faster, and some games break.")),
-        Numbered(Tr("Paranoid"), static_cast<int>(CpuAccuracy::Paranoid), Tr("Very slow: to look for a fault.")),
+        Numbered(Tr("Fast approximation"), static_cast<int>(CpuAccuracy::Unsafe), Tr("Faster, and some games break.")),
     };
 }
 
@@ -211,39 +249,41 @@ Choices AppletModes()
     };
 }
 
-Choices NXShaderModes()
+Choices OverlayStyles()
 {
-    return {
-        Numbered(Tr("Full warmup (default)"),0,{}),
-        Numbered(Tr("Progressive (experimental)"),1,{}),
-    };
+    return {Numbered(Tr("Compact"), 0, {}), Numbered(Tr("Normal"), 1, {})};
 }
-Choices NXShaderMinimums()
+
+Choices OverlaySizes()
 {
     Choices choices;
-    for (const int value : {0,64,128,256,512,1024,2048,4096,8192})
-        choices.push_back(Numbered(std::to_string(value),value,{}));
+    for (const int value : {75, 100, 125, 150, 175, 200})
+        choices.push_back(Numbered(std::to_string(value) + "%", value, {}));
     return choices;
 }
-Choices NXShaderDurations()
+Choices OverlayRates()
 {
     Choices choices;
-    for (const int value : {0,5,15,30,60,90,120,180,300,600})
-        choices.push_back(Numbered(std::to_string(value),value,{}));
+    for (const int value : {1, 2, 4, 10})
+        choices.push_back(Numbered(std::to_string(value), value, {}));
+    return choices;
+}
+Choices OverlayLengths()
+{
+    Choices choices;
+    for (const int value : {10, 20, 30, 45, 60})
+        choices.push_back(Numbered(std::to_string(value), value, {}));
     return choices;
 }
 
 constexpr List kLists[] = {
-    {"nxshader-mode", NXVideoSetting::NXShaderWarmupMode, false, NXShaderModes},
-    {"nxshader-minimum", NXVideoSetting::NXShaderInitialMinimum, false, NXShaderMinimums},
-    {"nxshader-seconds", NXVideoSetting::NXShaderInitialSeconds, false, NXShaderDurations},
-    {"antialiasing", NXVideoSetting::SystemAntiAliasing, true, AntiAliasings},
-    {"anisotropy", NXVideoSetting::SystemAnisotropicFiltering, false, Anisotropies},
-    {"accuracy", NXVideoSetting::SystemAccuracyLevel, true, Accuracies},
-    {"dma", NXVideoSetting::SystemDMAAccuracy, true, MemoryReads},
+    {"accuracy", NXCoreSetting::SystemGpuAccuracy, true, Accuracies, false, true},
+    {"debug-accuracy", NXCoreSetting::SystemGpuAccuracy, true, Accuracies, false, true},
+    {"dma", NXCoreSetting::SystemDmaAccuracy, true, MemoryReads, false, true},
     {"astc", NXVideoSetting::SystemAstcDecodeMode, false, AstcDecodings},
     {"astc-recompression", NXVideoSetting::SystemASTCRecompressionMethod, false, AstcRecompressions},
     {"vram", NXVideoSetting::SystemVRAMUsageMode, false, VramUsages},
+    {"graphics-api", NXVideoSetting::GraphicsAPI, false, GraphicsApis},
     {"nvdec", NXVideoSetting::SystemNvdecEmulation, false, VideoDecodings},
     {"cpu-backend", NXCpuSetting::SystemCpuBackend, false, ProcessorEngines},
     {"cpu-accuracy", NXCpuSetting::SystemCpuAccuracy, false, ProcessorAccuracies},
@@ -263,6 +303,10 @@ constexpr List kLists[] = {
     {"applet-login-share", NXOsSetting::LoginShareAppletMode, false, AppletModes},
     {"applet-wifi-web-auth", NXOsSetting::WifiWebAuthAppletMode, false, AppletModes},
     {"applet-my-page", NXOsSetting::MyPageAppletMode, false, AppletModes},
+    {"perf-style", NXUISetting::PerformanceStyle, true, OverlayStyles, true},
+    {"perf-size", NXUISetting::PerformanceSize, true, OverlaySizes, true},
+    {"perf-rate", NXUISetting::PerformanceRate, true, OverlayRates, true},
+    {"perf-length", NXUISetting::PerformanceHistoryLength, true, OverlayLengths, true},
 };
 
 // In the order the audio engines are numbered.
@@ -279,6 +323,28 @@ bool Get(const Toggle & toggle, const SettingsContext & settings)
     return settings.GetBool(toggle.setting);
 }
 
+const GpuBehavior * FindGpuBehavior(std::string_view id)
+{
+    const auto behavior = std::find_if(std::begin(kGpuBehaviors), std::end(kGpuBehaviors),
+                                       [id](const GpuBehavior & candidate) { return candidate.id == id; });
+    return behavior != std::end(kGpuBehaviors) ? behavior : nullptr;
+}
+
+// Custom is the accuracy level of this page itself, not one a game takes from the system.
+bool CustomGpuBehaviorsEditable(const SettingsContext & settings)
+{
+    return settings.GetInt(NXCoreSetting::SystemGpuAccuracy) == static_cast<int>(GpuAccuracy::Custom) &&
+           SettingsStore::GetInstance().DebugSettingsEnabled();
+}
+
+int ShownListValue(const List & list, const SettingsContext & settings)
+{
+    const int value = settings.GetInt(list.setting);
+    const bool hiddenCustom = std::string_view(list.setting) == NXCoreSetting::SystemGpuAccuracy &&
+                              value == static_cast<int>(GpuAccuracy::Custom) && !SettingsStore::GetInstance().DebugSettingsEnabled();
+    return hiddenCustom ? static_cast<int>(GpuAccuracy::Automatic) : value;
+}
+
 // A switch that does nothing with the current value of another setting: shown off and locked.
 bool Inapplicable(const Toggle & toggle, const SettingsContext & settings)
 {
@@ -287,10 +353,20 @@ bool Inapplicable(const Toggle & toggle, const SettingsContext & settings)
     {
         return !settings.GetBool(NXOsSetting::SystemUseMultiCore);
     }
-    if (id == "fast-readback")
+    if (id == "background-readbacks")
     {
-        // Normal accuracy already lets games read the results without waiting for the GPU.
-        return settings.GetInt(NXVideoSetting::SystemAccuracyLevel) == static_cast<int>(GpuAccuracy::Normal);
+        const auto api = static_cast<RendererBackend>(settings.GetInt(NXVideoSetting::GraphicsAPI));
+        return !BackgroundGpuReadbacksSupported(api, settings.GetBool(NXVideoSetting::SystemEnableReactiveFlushing));
+    }
+    if (id == "skip-readback-wait")
+    {
+        const auto api = static_cast<RendererBackend>(settings.GetInt(NXVideoSetting::GraphicsAPI));
+        return !SkipReadbackWaitSupported(api, settings.GetBool(NXVideoSetting::SystemEnableReactiveFlushing),
+                                          settings.GetBool(NXVideoSetting::SystemBackgroundGpuReadbacks), IsGpuReadbackExact(settings.IsGame()));
+    }
+    if (id == "fast-shader-math" || id == "skip-conditional-render-wait")
+    {
+        return settings.GetInt(NXVideoSetting::GraphicsAPI) != static_cast<int>(RendererBackend::Vulkan);
     }
     return false;
 }
@@ -361,7 +437,7 @@ void AdvancedDialog::OnOpen()
     m_running = m_session.IsRunning();
     m_logFilterLeft = false;
     if (m_settings.IsGame() && (m_tab == "application" || m_tab == "shortcuts")) m_tab = "graphics";
-    if (m_settings.IsGame() && m_debugTab == "debug-log") m_debugTab = "debug-graphics";
+    if (m_settings.IsGame() && (m_debugTab == "debug-log" || m_debugTab == "debug-overlay")) m_debugTab = "debug-graphics";
     m_hotkeyAsked = -1;
     m_hotkeyNote.clear();
     FillLists();
@@ -441,7 +517,7 @@ void AdvancedDialog::OnCommand(const std::string & command)
     }
     else if (command.rfind(kTabPrefix, 0) == 0)
     {
-        if (m_settings.IsGame() && (command == "tab:application" || command == "tab:shortcuts" || command == "tab:debug-log")) return;
+        if (m_settings.IsGame() && (command == "tab:application" || command == "tab:shortcuts" || command == "tab:debug-log" || command == "tab:debug-overlay")) return;
         const std::string tab = command.substr(std::string(kTabPrefix).size());
         (std::find(std::begin(kDebugTabs), std::end(kDebugTabs), tab) != std::end(kDebugTabs) ? m_debugTab : m_tab) = tab;
         ShowTab();
@@ -485,6 +561,16 @@ void AdvancedDialog::OnCommand(const std::string & command)
     else if (command.rfind(kTogglePrefix, 0) == 0)
     {
         const std::string id = command.substr(std::string(kTogglePrefix).size());
+        if (const GpuBehavior * behavior = FindGpuBehavior(id))
+        {
+            if (CustomGpuBehaviorsEditable(m_settings))
+            {
+                ToggleCustomGpuBehavior(behavior->feature, m_settings.IsGame());
+                m_unsaved = true;
+                ShowValues();
+            }
+            return;
+        }
         const auto toggle = std::find_if(std::begin(kToggles), std::end(kToggles), [&id](const Toggle & candidate) { return id == candidate.id; });
         if (toggle != std::end(kToggles) && (!m_settings.IsGame() || toggle->store == Store::Module) && (toggle->live || !m_running) &&
             !Inapplicable(*toggle, m_settings) && !IsDisabledDebugSetting(toggle->setting))
@@ -499,6 +585,12 @@ void AdvancedDialog::OnCommand(const std::string & command)
             Set(*toggle, !Get(*toggle, m_settings), m_settings);
             Document()->SetClass("debug-settings-enabled", coreSettings.debugSettingsEnabled);
             m_unsaved = m_unsaved || toggle->store == Store::Module;
+            if (std::string_view(toggle->setting) == NXCoreSetting::DebugSettingsEnabled)
+            {
+                // Custom is offered only with the debug settings.
+                FillLists();
+                m_changes.clear();
+            }
             ShowValues();
         }
     }
@@ -528,18 +620,33 @@ void AdvancedDialog::OnCloseRequested()
 void AdvancedDialog::FillLists()
 {
     SettingsContext & settings = m_settings;
+#ifndef __APPLE__
+    // Only macOS has a choice of graphics API.
+    if (Rml::Element * row = Document()->GetElementById("graphics-api-row"); row != nullptr && row->GetParentNode() != nullptr)
+    {
+        row->GetParentNode()->RemoveChild(row);
+    }
+#endif
     for (const List & list : kLists)
     {
-        const Choices choices = list.choices();
+        Choices choices = list.choices();
+        if (list.offersUseSystemSetting && m_settings.IsGame())
+        {
+            choices.insert(choices.begin(), Numbered(Tr("Use system setting"), UseSystemSetting, Tr("As chosen in the settings of NXEmu.")));
+        }
         // A value that is no longer offered gives way to the usual one.
-        const std::string value = std::to_string(settings.GetInt(list.setting));
+        const std::string value = std::to_string(ShownListValue(list, settings));
         if (!m_settings.IsGame() && !IsDisabledDebugSetting(list.setting) &&
             std::none_of(choices.begin(), choices.end(), [&value](const Choice & choice) { return choice.value == value; }))
         {
             settings.SetInt(list.setting, settings.GetDefaultInt(list.setting));
             m_unsaved = true;
+            if (list.interface)
+            {
+                SaveUISetting();
+            }
         }
-        Fill(Select(Document(), list.id), choices, std::to_string(settings.GetInt(list.setting)));
+        Fill(Select(Document(), list.id), choices, std::to_string(ShownListValue(list, settings)));
     }
 
     // The engines this computer has, and the microphones of the one chosen.
@@ -605,16 +712,6 @@ void AdvancedDialog::FillLists()
         choices.push_back({Tr("%1 (not connected)", {output}), output, Tr("Games play on the default of the computer until it is back.")});
     }
     Fill(Select(Document(), "audio-device"), choices, output.empty() ? kDefaultAudioDevice : output);
-
-    const int audioMode = settings.GetInt(NXOsSetting::SystemAudioMode);
-    choices.clear();
-    choices.push_back(Numbered(Tr("Stereo"), static_cast<int>(AudioMode::Stereo), Tr("Two channels: headphones and most speakers.")));
-    choices.push_back(Numbered(Tr("Surround"), static_cast<int>(AudioMode::Surround), Tr("Six channels, for speakers set around the room.")));
-    if (audioMode == static_cast<int>(AudioMode::Mono))
-    {
-        choices.push_back(Numbered(Tr("Mono"), audioMode, Tr("One channel.")));
-    }
-    Fill(Select(Document(), "audio-mode"), choices, std::to_string(audioMode));
 }
 
 bool AdvancedDialog::HandleKey(const SDL_KeyboardEvent & event)
@@ -769,10 +866,18 @@ void AdvancedDialog::ShowValues()
 {
     SettingsContext & settings = m_settings;
     Document()->SetClass("game-running", m_running);
+    const uint32_t gpuFeatures = ResolvedGpuFeatures(m_settings.IsGame());
+    const bool customEditable = CustomGpuBehaviorsEditable(m_settings);
+    for (const GpuBehavior & behavior : kGpuBehaviors)
+    {
+        SetClass(Document(), behavior.id, "on", HasGpuFeature(gpuFeatures, behavior.feature));
+        SetClass(Document(), behavior.id, "locked", !customEditable);
+    }
     for (const Toggle & toggle : kToggles)
     {
         const bool inapplicable = Inapplicable(toggle, m_settings);
-        SetClass(Document(), toggle.id, "on", Get(toggle, m_settings) && !inapplicable);
+        const bool on = toggle.invert ? !Get(toggle, m_settings) : Get(toggle, m_settings);
+        SetClass(Document(), toggle.id, "on", on && !inapplicable);
         SetClass(Document(), toggle.id, "locked", (m_running && !toggle.live) || inapplicable);
     }
     for (const List & list : kLists)
@@ -782,7 +887,7 @@ void AdvancedDialog::ShowValues()
                 static_cast<ScalingFilter>(settings.GetInt(NXVideoSetting::SystemScalingFilter)),
                 static_cast<RendererBackend>(settings.GetInt(NXVideoSetting::GraphicsAPI)),
                 static_cast<AntiAliasing>(settings.GetInt(list.setting))))
-            : settings.GetInt(list.setting);
+            : ShownListValue(list, settings);
         Choose(Select(Document(), list.id), std::to_string(selected));
         SetDisabled(Document(), list.id, m_running && !list.live);
     }
@@ -824,15 +929,6 @@ void AdvancedDialog::ApplyChange(const std::string & id)
     const int value = std::atoi(text.c_str());
 
     const char * setting = nullptr;
-    if (id == "audio-mode")
-    {
-        if (value != settings.GetInt(NXOsSetting::SystemAudioMode))
-        {
-            settings.SetInt(NXOsSetting::SystemAudioMode, value);
-            m_unsaved = true;
-        }
-        return;
-    }
     if (id == "audio-device")
     {
         if (!m_running && text != settings.GetString(NXOsSetting::AudioOutputDeviceId))
@@ -876,8 +972,17 @@ void AdvancedDialog::ApplyChange(const std::string & id)
     else
     {
         const auto list = std::find_if(std::begin(kLists), std::end(kLists), [&id](const List & candidate) { return id == candidate.id; });
-        if (list == std::end(kLists) || (m_running && !list->live))
+        if (list == std::end(kLists) || (m_running && !list->live) || (list->interface && m_settings.IsGame()))
         {
+            return;
+        }
+        if (list->interface)
+        {
+            if (settings.GetInt(list->setting) != value)
+            {
+                settings.SetInt(list->setting, value);
+                SaveUISetting();
+            }
             return;
         }
         setting = list->setting;
@@ -930,7 +1035,7 @@ bool AdvancedDialog::CanChange(const char * setting) const
             return list.live;
         }
     }
-    return key == NXOsSetting::SystemSpeedLimit || key == NXOsSetting::SystemAudioMode;
+    return key == NXOsSetting::SystemSpeedLimit;
 }
 
 void AdvancedDialog::ApplyLogFilter()
@@ -980,11 +1085,15 @@ void AdvancedDialog::RestoreDefaults()
             settings.SetInt(list.setting, settings.GetDefaultInt(list.setting));
         }
     }
+    SaveUISetting();
     settings.SetInt(NXOsSetting::SystemSpeedLimit, settings.GetDefaultInt(NXOsSetting::SystemSpeedLimit));
-    settings.SetInt(NXOsSetting::SystemAudioMode, settings.GetDefaultInt(NXOsSetting::SystemAudioMode));
     if (!IsDisabledDebugSetting(NXCoreSetting::LogFilter))
     {
         settings.SetString(NXCoreSetting::LogFilter, settings.GetDefaultString(NXCoreSetting::LogFilter));
+    }
+    if (SettingsStore::GetInstance().DebugSettingsEnabled())
+    {
+        ResetCustomGpuBehaviors(false);
     }
     Hotkeys::RestoreDefaults();
     m_hotkeyAsked = -1;

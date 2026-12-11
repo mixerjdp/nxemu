@@ -2,7 +2,7 @@
 #ifdef NXEMU_TEST_DISABLE_CMAA2
 #undef NXEMU_ENABLE_INTEL_CMAA2
 #endif
-#include "nxemu-module-spec/presentation_profile.h"
+#include "nxemu-core/video/presentation_profile.h"
 #include "nxemu-video/video_enum_strings.h"
 #include "nxemu-video/presentation_settings.h"
 #include <string_view>
@@ -57,12 +57,13 @@ int main() {
     for (const auto profile : {ScalingFilter::AutoPerformance, ScalingFilter::AutoQuality}) {
         Require(ScalingFilterFromString(ScalingFilterToString(profile)) == profile);
         Require(ManualFilterForProfile(profile) == (profile == ScalingFilter::AutoQuality
-            ? ScalingFilter::Fsr : ScalingFilter::Bicubic));
-        for (const auto backend : {RendererBackend::OpenGL, RendererBackend::Vulkan}) {
+            ? ScalingFilter::Fsr : ScalingFilter::Bilinear));
+        for (const RendererBackend backend : {RendererBackend::Null, RendererBackend::Vulkan, RendererBackend::Metal}) {
             for (const bool compiled : {false, true}) {
                 for (const auto saved_aa : {AntiAliasing::None, AntiAliasing::Smaa, AntiAliasing::Fxaa}) {
+                    const bool supports_cmaa2 = backend == RendererBackend::Vulkan || backend == RendererBackend::Metal;
                     const auto expected = profile == ScalingFilter::AutoPerformance ? AntiAliasing::None :
-                        compiled && backend == RendererBackend::Vulkan ? AntiAliasing::Cmaa2Intel : AntiAliasing::Fxaa;
+                        compiled && supports_cmaa2 ? AntiAliasing::Cmaa2Intel : AntiAliasing::Fxaa;
                     Require(ProfileAntiAliasing(profile, backend, saved_aa, compiled) == expected);
                     videoSettings.scaling_filter = profile;
                     videoSettings.renderer_backend = backend;
@@ -76,9 +77,10 @@ int main() {
     }
     videoSettings.scaling_filter = ScalingFilter::AutoPerformance;
     videoSettings.cas_sharpening_slider = 0;
+    Require(GetScalingFilter() == ScalingFilter::Bilinear);
     Require(GetScalingFilter() == ManualFilterForProfile(ScalingFilter::AutoPerformance));
     videoSettings.cas_sharpening_slider = 35;
-    Require(GetScalingFilter() == ScalingFilter::CasCatmullRomFast);
+    Require(GetScalingFilter() == ScalingFilter::CasBilinear);
     Require(GetPresentSharpening(ScalingFilter::AutoPerformance, 0, 25) == PresentSharpening::None);
     Require(GetPresentSharpening(ScalingFilter::AutoPerformance, 100, 25) == PresentSharpening::Cas);
     videoSettings.scaling_filter = ScalingFilter::AutoQuality;
@@ -101,4 +103,15 @@ int main() {
     // Applet captures remain independent of display profiles.
     Require(PresentFiltersForAppletCapture.get_scaling_filter() == ScalingFilter::Bilinear);
     Require(PresentFiltersForAppletCapture.get_anti_aliasing() == AntiAliasing::None);
+
+    // Effective presentation filter for each display scaling mode matches active settings immediately.
+    Require(PresentationFilterForMode(VideoPresentationMode::Upscaling, ScalingFilter::AutoPerformance, 0) == ScalingFilter::Bilinear);
+    Require(PresentationFilterForMode(VideoPresentationMode::Upscaling, ScalingFilter::AutoQuality, 0) == ScalingFilter::Fsr);
+    Require(PresentationFilterForMode(VideoPresentationMode::Upscaling, ScalingFilter::ScaleForce, 0) == ScalingFilter::ScaleForce);
+    Require(PresentationFilterForMode(VideoPresentationMode::Downscaling, ScalingFilter::AutoPerformance, 0) == ScalingFilter::Area);
+    Require(PresentationFilterForMode(VideoPresentationMode::Downscaling, ScalingFilter::AutoQuality, 0) == ScalingFilter::Area);
+    Require(PresentationFilterForMode(VideoPresentationMode::Downscaling, ScalingFilter::Fsr, 0) == ScalingFilter::Bilinear);
+    Require(PresentationFilterForMode(VideoPresentationMode::Downscaling, ScalingFilter::Fsr, 1) == ScalingFilter::Area);
+    Require(PresentationFilterForMode(VideoPresentationMode::Native, ScalingFilter::AutoQuality, 0) == ScalingFilter::Bilinear);
+    Require(PresentationFilterForMode(VideoPresentationMode::Unknown, ScalingFilter::AutoQuality, 0) == ScalingFilter::MaxEnum);
 }

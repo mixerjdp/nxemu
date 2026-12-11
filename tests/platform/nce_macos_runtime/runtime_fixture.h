@@ -36,7 +36,7 @@ struct System final : ICoreSystem {
 };
 struct Memory final : IMemory {
     bool IsValidVirtualAddressRange(uint64_t a, uint64_t n) const override { return a >= Base && a - Base + n <= Size; }
-    void RasterizerMarkRegionCached(uint64_t, uint64_t, bool) override {}
+    void UpdateGuestPageWatch(uint64_t, uint64_t, GuestPageWatch, int32_t) override {}
     enum class FaultMode { Reject, Emulate, OpenOnWrite };
     FaultMode fault_mode{FaultMode::Reject};
     uint64_t redirect_begin{}, redirect_size{};
@@ -82,7 +82,7 @@ struct Process final : IKernelProcess {
     NceTest::Memory memory;
     TestPageTable pages;
     Core::NCE::EntryTrampolines handlers;
-    Core::NCE::RestartPcs restarts;
+    std::unordered_map<uint64_t, uint64_t> restarts;
     Core::NCE::EntryTrampolines atomics;
     bool force_signal_entry{};
     std::atomic<bool> atomics_enabled{};

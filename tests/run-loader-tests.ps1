@@ -1,4 +1,4 @@
-param([string]$Rom, [switch]$Runtime)
+param([string]$Rom, [switch]$Runtime, [switch]$Sparse, [ValidateRange(10,600)][int]$Seconds = 20)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -27,7 +27,7 @@ if ($Runtime) {
     Copy-Item -LiteralPath "$out\runtime_smoke.exe" -Destination $scratch
     Get-ChildItem -LiteralPath $out -Filter '*.dll' | Copy-Item -Destination $scratch
     Write-Host "Isolated runtime data and log: $scratchUser"
-    & "$scratch\runtime_smoke.exe" $repo $scratchUser $Rom
+    & "$scratch\runtime_smoke.exe" $repo $scratchUser $Rom $Seconds
     $runtimeExit = $LASTEXITCODE
     $log = Join-Path $scratchUser 'log\nxemu_log.txt'
     if (Test-Path -LiteralPath $log) {
@@ -41,9 +41,12 @@ if ($Runtime) {
 }
 $objects = @(Get-ChildItem (Join-Path $repo 'build\x64\Release\nxemu-loader') -Filter '*.obj' | ForEach-Object FullName)
 if (!$objects.Count) { throw 'Build Release x64 nxemu.sln first.' }
-$libs = @('common','yuzu_common','fmt','lz4','zlib') | ForEach-Object { Join-Path $out "lib\$_.lib" }
+$libs = @('common','yuzu_common','fmt','lz4','zlib','zstd') | ForEach-Object { Join-Path $out "lib\$_.lib" }
 $includes = @('src','src\nxemu-loader','src\3rd_party','external\fmt\include','external\boost','external\openssl\include') | ForEach-Object { '/I' + (Join-Path $repo $_) }
-& cl.exe /nologo /utf-8 /std:c++20 /EHsc /MT /O2 /DNOMINMAX /DWIN32 /D_WIN32 /D_CRT_SECURE_NO_WARNINGS /DBOOST_ALL_NO_LIB @includes (Join-Path $PSScriptRoot 'loader_crypto_tests.cpp') "/Fo$out\loader_crypto_tests.obj" "/Fe$out\loader_crypto_tests.exe" /link /OPT:REF /INCREMENTAL:NO @objects @libs (Join-Path $repo 'external\openssl\lib\libcrypto.lib') shell32.lib ole32.lib user32.lib advapi32.lib ws2_32.lib shlwapi.lib
+$testName = if ($Sparse) { 'sparse_loader_tests' } else { 'loader_crypto_tests' }
+$source = if ($Sparse) { 'unit\sparse_loader\sparse_loader.cpp' } else { 'loader_crypto_tests.cpp' }
+& cl.exe /nologo /utf-8 /std:c++20 /EHsc /MT /O2 /DNOMINMAX /DWIN32 /D_WIN32 /D_CRT_SECURE_NO_WARNINGS /DBOOST_ALL_NO_LIB @includes (Join-Path $PSScriptRoot $source) "/Fo$out\$testName.obj" "/Fe$out\$testName.exe" /link /OPT:REF /INCREMENTAL:NO @objects @libs (Join-Path $repo 'external\openssl\lib\libcrypto.lib') shell32.lib ole32.lib user32.lib advapi32.lib ws2_32.lib shlwapi.lib
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-if ($Rom) { & "$out\loader_crypto_tests.exe" $Rom } else { & "$out\loader_crypto_tests.exe" }
+if ($Sparse) { & "$out\$testName.exe" }
+elseif ($Rom) { & "$out\$testName.exe" $Rom } else { & "$out\$testName.exe" }
 exit $LASTEXITCODE

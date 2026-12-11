@@ -150,9 +150,6 @@
     <ClInclude Include="host_memory.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="input.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="intrusive_list.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -193,6 +190,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="range_mutex.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="recursive_mutex.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="scope_exit.h">
@@ -241,6 +241,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="unique_function.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="random_seed.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="uuid.h">

@@ -236,9 +236,9 @@ body.game-controls-visible #emulation-controls
     display: flex;
     align-items: center;
     flex-shrink: 0;
-    border: 1dp var(--border);
-    border-radius: 5dp;
-    background-color: var(--surface);
+    border: 1dp var(--control-border);
+    border-radius: 10dp;
+    background-color: var(--control);
     overflow: hidden;
 }
 
@@ -253,16 +253,15 @@ body.game-controls-visible #emulation-controls
     height: 28dp;
     padding: 0;
     margin: 0;
-    border: 0dp var(--border);
-    border-left: 1dp var(--border);
+    border-width: 0;
     border-radius: 0;
-    background-color: var(--surface);
+    background-color: var(--control);
     cursor: pointer;
 }
 
 .emulation-button:hover
 {
-    background-color: var(--hover);
+    background-color: var(--control-hover);
 }
 
 #title-settings-group
@@ -270,22 +269,37 @@ body.game-controls-visible #emulation-controls
     margin-right: 10dp;
 }
 
+/* Between two buttons, a short bar in the middle of the height, softer than the frame. */
+.title-button-separator
+{
+    flex-shrink: 0;
+    width: 1dp;
+    height: 14dp;
+    background-color: var(--control-separator);
+}
+
 .title-button-group .emulation-button:first-child
 {
-    border-left-width: 0;
-    border-radius: 4dp 0 0 4dp;
+    border-radius: 9dp 0 0 9dp;
 }
 
 .title-button-group .emulation-button:last-child
 {
-    border-radius: 0 4dp 4dp 0;
+    border-radius: 0 9dp 9dp 0;
 }
 
-#title-settings-group img,
-#emulation-controls img
+#title-settings-group img
 {
     width: 16dp;
     height: 16dp;
+}
+
+/* Restart, pause and stop fill their square more than the gamepad and the gear:
+   a little smaller, they look the same size. */
+#emulation-controls img
+{
+    width: 14dp;
+    height: 14dp;
 }
 
 body.game-controls-visible #title-settings-group
@@ -317,8 +331,7 @@ body.game-controls-visible #title-controls-gap
 {
     opacity: 0.35;
     cursor: default;
-    background-color: var(--surface);
-    border-color: var(--border);
+    background-color: var(--control);
 }
 
 body.title-hide-settings #title-settings-group,
@@ -336,18 +349,22 @@ body.ui-hidden #title-controls-gap
 
 body.title-minimal #title-settings
 {
-    border-left-width: 0;
-    border-radius: 4dp;
+    border-radius: 9dp;
+}
+
+body.title-minimal #title-settings-group .title-button-separator
+{
+    display: none;
 }
 
 #title-pause.active
 {
-    background-color: var(--accent-pressed);
+    background-color: var(--accent);
 }
 
 #title-pause.active:hover
 {
-    background-color: var(--accent-pressed-hover);
+    background-color: var(--accent-hover);
 }
 
 #title-stop:hover
@@ -373,7 +390,7 @@ body.title-minimal #title-settings
     width: 1dp;
     height: 18dp;
     margin: 0 12dp;
-    background-color: var(--border);
+    background-color: var(--control-border);
 }
 
 .window-button
@@ -478,8 +495,8 @@ body.maximised .glyph-restore
 .menu-title
 {
     padding: 5dp 10dp;
-    border-radius: 5dp;
-    color: var(--text-muted);
+    border-radius: 6dp;
+    color: var(--text-secondary);
 }
 
 .menu-title:hover,
@@ -506,7 +523,7 @@ body.maximised .glyph-restore
     min-width: 200dp;
     padding: 5dp 0;
     border: 1dp var(--border);
-    border-radius: 5dp;
+    border-radius: 14dp;
     background-color: var(--surface);
 }
 
@@ -524,7 +541,7 @@ body.maximised .glyph-restore
     align-items: center;
     margin: 0 4dp;
     padding: 6dp 12dp;
-    border-radius: 4dp;
+    border-radius: 8dp;
     white-space: nowrap;
 }
 
@@ -640,6 +657,20 @@ body.maximised .glyph-restore
     height: 1dp;
     margin: 5dp 10dp;
     background-color: var(--border);
+}
+
+.menu-heading
+{
+    padding: 6dp 16dp 3dp 16dp;
+    font-size: 11dp;
+    font-weight: bold;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.menu-item.indented
+{
+    margin-left: 26dp;
 }
 
 /* Narrow windows show submenus inline so every action remains reachable. */
@@ -780,11 +811,77 @@ body.video-visible #main-contents
     font-size: 14dp;
 }
 
+/* Framed controls, in the library toolbar and the details panel: one faint frame,
+   one radius, lit under the pointer, in the blue of Play while on. */
+.games-toolbar .select,
+.search-field,
+.view-switch,
+.details-buttons .select
+{
+    box-sizing: border-box;
+    border: 1dp var(--frame-border);
+    border-radius: 12dp;
+    background-color: var(--surface);
+}
+
+.games-toolbar .select,
+.details-buttons .select
+{
+    padding: 0 12dp;
+}
+
+.games-toolbar .select:hover,
+.games-toolbar .select.open,
+.details-buttons .select:hover,
+.details-buttons .select.open
+{
+    border-color: var(--frame-border-hover);
+    background-color: var(--hover);
+}
+
+.games-toolbar .select.active
+{
+    border-color: var(--accent);
+    background-color: var(--accent);
+    color: var(--on-accent);
+}
+
+.games-toolbar .select.active:hover
+{
+    border-color: var(--accent-hover);
+    background-color: var(--accent-hover);
+}
+
+.games-toolbar .select.active .select-icon
+{
+    image-color: var(--on-accent);
+}
+
+.details-buttons .select.locked:hover
+{
+    border-color: var(--frame-border);
+    background-color: var(--surface);
+}
+
+.games-toolbar .select-icon,
+.details-buttons .select-icon
+{
+    margin-right: 8dp;
+}
+
+.games-toolbar .select-arrow,
+.details-buttons .select-arrow
+{
+    margin-left: 8dp;
+}
+
+/* The tools of the library: all 36dp tall and 8dp apart. */
 .games-toolbar .select,
 .search-field,
 .view-switch
 {
     height: 36dp;
+    margin-left: 8dp;
     font-size: 14dp;
 }
 
@@ -792,7 +889,6 @@ body.video-visible #main-contents
    neighbours; a longer one would be cut short. */
 #games-sort
 {
-    box-sizing: border-box;
     width: 150dp;
 }
 
@@ -804,22 +900,12 @@ body.video-visible #main-contents
     text-overflow: ellipsis;
 }
 
-.games-toolbar .select:last-child
-{
-    margin-right: 0;
-}
-
 .search-field
 {
     display: flex;
     align-items: center;
-    box-sizing: border-box;
     width: 230dp;
-    padding: 0 10dp;
-    margin-right: 8dp;
-    border: 1dp var(--border);
-    border-radius: 6dp;
-    background-color: var(--surface);
+    padding: 0 12dp;
 }
 
 .search-field img
@@ -832,7 +918,8 @@ body.video-visible #main-contents
 
 .search-field input.text
 {
-    width: 180dp;
+    flex: 1;
+    min-width: 0;
     height: 20dp;
     line-height: 20dp;
     color: var(--text);
@@ -851,17 +938,10 @@ body.compact #games-details-toggle div
 
 body.narrow .games-toolbar h1
 {
-    margin-right: 14dp;
+    margin-right: 6dp;
 }
 
 body.narrow .search-field
-{
-    flex: 1;
-    width: auto;
-    min-width: 0;
-}
-
-body.narrow .search-field input.text
 {
     flex: 1;
     width: auto;
@@ -878,20 +958,42 @@ body.compact .games-toolbar .select-icon
     margin-right: 0;
 }
 
+body.compact .games-toolbar .select
+{
+    padding: 0 10dp;
+}
+
 .search-field input.text:placeholder-shown
 {
     color: var(--text-muted);
 }
 
-/* The ways of showing the games, side by side; the current one is lit. */
+/* The cross at the end of the field empties it; it only shows when there is text. */
+.search-field .search-clear
+{
+    display: none;
+    flex-shrink: 0;
+    width: 12dp;
+    height: 12dp;
+    margin: 0 0 0 8dp;
+    cursor: pointer;
+}
+
+.search-field.filled .search-clear
+{
+    display: block;
+}
+
+.search-field .search-clear:hover
+{
+    image-color: var(--text);
+}
+
+/* The ways of showing the games, side by side: the current one fills its half of
+   the frame in the blue of Play, like every button that is on. */
 .view-switch
 {
     display: flex;
-    box-sizing: border-box;
-    margin-right: 8dp;
-    border: 1dp var(--border);
-    border-radius: 6dp;
-    background-color: var(--surface);
 }
 
 .view-button
@@ -903,31 +1005,39 @@ body.compact .games-toolbar .select-icon
     box-sizing: border-box;
     width: 36dp;
     height: 34dp;
-    border-radius: 0;
     cursor: pointer;
 }
 
 .view-button:first-child
 {
-    border-radius: 5dp 0 0 5dp;
+    border-radius: 11dp 0 0 11dp;
 }
 
 .view-button:last-child
 {
-    border-left: 1dp var(--border);
-    border-radius: 0 5dp 5dp 0;
+    border-radius: 0 11dp 11dp 0;
+}
+
+.view-button:hover
+{
+    background-color: var(--hover);
 }
 
 .view-button > img
 {
-    width: 18dp;
-    height: 18dp;
-    image-color: var(--text);
+    width: 16dp;
+    height: 16dp;
+    image-color: var(--text-secondary);
 }
 
 .view-button.active
 {
     background-color: var(--accent);
+}
+
+.view-button.active:hover
+{
+    background-color: var(--accent-hover);
 }
 
 .view-button.active > img
@@ -939,6 +1049,11 @@ body.compact .games-toolbar .select-icon
 {
     cursor: default;
     opacity: 0.4;
+}
+
+.view-button.locked:hover
+{
+    background-color: transparent;
 }
 
 /* The options of a view open under its button while the pointer is on
@@ -971,7 +1086,7 @@ body.compact .games-toolbar .select-icon
     box-sizing: border-box;
     padding: 14dp 16dp 16dp 16dp;
     border: 1dp var(--border);
-    border-radius: 8dp;
+    border-radius: 16dp;
     background-color: var(--surface);
 }
 
@@ -1008,7 +1123,7 @@ body.compact .games-toolbar .select-icon
     margin: 0 0 16dp 8dp;
     padding: 16dp;
     border: 1dp var(--raised);
-    border-radius: 10dp;
+    border-radius: 24dp;
     background-color: var(--chrome);
     font-size: 13dp;
     overflow-y: auto;
@@ -1050,19 +1165,62 @@ body.compact .games-toolbar .select-icon
     flex: 0 0 auto;
 }
 
+/* The header: the game's picture, zoomed, blurred and veiled from the left, behind its cover, title and facts */
+/* A block, not a flex box: RmlUi sizes the absolute banner and veil before a flex box knows its height */
 .details-header
 {
+    display: block;
+    position: relative;
+    margin: -16dp -16dp 0 -16dp;
+    padding: 16dp;
+    border-radius: 24dp 24dp 0 0;
+    overflow: hidden;
+}
+
+.details-header-row
+{
     display: flex;
-    align-items: flex-start;
+    position: relative;
+    align-items: center;
+    height: 96dp;
+}
+
+/* The picture is blurred once when loaded (nxblur: source), edges included */
+#details-banner
+{
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    opacity: 0.9;
+}
+
+/* From the left (under the cover and the title) to the right, the picture showing through all along */
+.details-banner-fade
+{
+    display: none;
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    decorator: horizontal-gradient(var(--chrome-veil) var(--chrome-clear)); /* vertex colours: UiRenderer has no linear-gradient shader */
+}
+
+#games-details.has-banner .details-banner-fade
+{
+    display: block;
 }
 
 .details-art
 {
+    position: relative;
     flex-shrink: 0;
-    width: 112dp;
-    height: 112dp;
+    width: 96dp;
+    height: 96dp;
     margin-right: 14dp;
-    border-radius: 8dp;
+    border-radius: 16dp;
     background-color: var(--canvas);
     overflow: hidden;
 }
@@ -1081,39 +1239,113 @@ body.compact .games-toolbar .select-icon
 
 .details-heading
 {
+    position: relative;
     flex: 1;
     min-width: 0;
 }
 
-#details-title
+.details-meta
 {
-    margin-bottom: 8dp;
-    line-height: 1.25em;
-    font-size: 16dp;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+}
+
+/* The title ID: a chip copied by a click; once copied a check takes the place of "ID" and the chip turns green */
+#details-id
+{
+    display: none;
+    margin: 0 4dp 4dp 0;
+    padding: 1dp 7dp;
+    border-radius: 5dp;
+    background-color: var(--badge);
+    color: var(--text-secondary);
+    font-size: 11dp;
+    cursor: pointer;
+}
+
+#details-id.shown
+{
+    display: flex;
+    align-items: center;
+}
+
+.id-label
+{
+    width: 14dp;
+    margin-right: 4dp;
+    color: var(--text-muted);
     font-weight: bold;
 }
 
-.details-fact
+.id-check
 {
-    display: flex;
-    margin-top: 3dp;
-    font-size: 12dp;
+    display: none;
+    width: 11dp;
+    height: 11dp;
+    margin: 0 7dp 0 3dp;
+    image-color: #5cc493;
 }
 
-.details-fact-name
+#details-id:hover .id-label
 {
-    flex-shrink: 0;
-    width: 72dp;
-    color: var(--text-muted);
+    color: var(--accent-text);
 }
 
-.details-fact-value
+#details-id.copied .id-label
 {
-    flex: 1;
-    min-width: 0;
+    display: none;
+}
+
+#details-id.copied .id-check
+{
+    display: block;
+}
+
+#details-id.copied .id-value
+{
+    color: #5cc493;
+}
+
+/* One line, so a long title never changes the header's height */
+#details-title
+{
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+    line-height: 1.2em;
+    font-size: 17dp;
+    font-weight: bold;
+    font-effect: shadow(0dp 1dp var(--chrome));
+}
+
+#details-publisher
+{
+    margin-top: 2dp;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 13dp;
+    font-effect: shadow(0dp 1dp var(--chrome));
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+/* Version, format, size and play time */
+#details-badges
+{
+    display: flex;
+    flex-wrap: wrap;
+    margin-top: 8dp;
+}
+
+.details-badge
+{
+    margin: 0 4dp 4dp 0;
+    padding: 1dp 7dp;
+    border-radius: 5dp;
+    background-color: var(--badge);
+    color: var(--text-secondary);
+    font-size: 11dp;
 }
 
 .details-buttons
@@ -1126,13 +1358,13 @@ body.compact .games-toolbar .select-icon
 {
     flex: 1;
     justify-content: center;
-    height: 32dp;
-    padding: 0 8dp;
+    height: 34dp;
+    margin-left: 8dp;
 }
 
-.details-buttons .select:last-child
+.details-buttons .select:first-child
 {
-    margin-right: 0;
+    margin-left: 0;
 }
 
 .details-buttons + .details-buttons
@@ -1140,6 +1372,7 @@ body.compact .games-toolbar .select-icon
     margin-top: 8dp;
 }
 
+.details-buttons .select.primary,
 .select.primary
 {
     border-color: var(--accent);
@@ -1148,6 +1381,7 @@ body.compact .games-toolbar .select-icon
     font-weight: bold;
 }
 
+.details-buttons .select.primary:hover,
 .select.primary:hover
 {
     border-color: var(--accent-hover);
@@ -1165,6 +1399,55 @@ body.compact .games-toolbar .select-icon
 {
     font-size: 14dp;
     font-weight: bold;
+}
+
+/* DLC after the updates on the same line */
+.details-section.updates .update-chips
+{
+    flex: 0 1 auto;
+}
+
+.details-section-title.next
+{
+    margin-left: 10dp;
+}
+
+/* Updates: the versions on the title's line, one chip each, on when filled */
+.update-chips
+{
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    margin-left: 10dp;
+}
+
+.update-chip
+{
+    margin: 2dp 6dp 2dp 0;
+    padding: 2dp 9dp;
+    border-radius: 10dp;
+    border: 1dp var(--border);
+    color: var(--text-muted);
+    font-size: 12dp;
+    cursor: pointer;
+}
+
+.update-chip:hover
+{
+    color: var(--text-secondary);
+}
+
+.update-chip.on
+{
+    border-color: var(--accent);
+    background-color: var(--accent);
+    color: var(--on-accent);
+}
+
+.update-chip.locked
+{
+    opacity: 0.6;
+    cursor: arrow;
 }
 
 .details-section-line
@@ -1378,6 +1661,8 @@ body.compact .games-toolbar .select-icon
     min-height: 0;
 }
 
+/* 6dp of room around the cards for the ring of the selected one, taken back
+   by the margin so that the cards stay where they were. */
 #games-grid
 {
     flex: 1;
@@ -1385,6 +1670,8 @@ body.compact .games-toolbar .select-icon
     flex-wrap: wrap;
     align-content: flex-start;
     min-height: 0;
+    margin: -6dp 0 0 -6dp;
+    padding: 6dp 0 0 6dp;
     overflow-y: auto;
 }
 
@@ -1420,6 +1707,12 @@ img[data-icon]
     text-align: center;
 }
 
+.games-empty-action
+{
+    margin-top: 10dp;
+    font-size: 14dp;
+}
+
 .empty-state-icon
 {
     flex-shrink: 0;
@@ -1444,21 +1737,26 @@ img[data-icon]
     box-sizing: border-box;
     margin: 0 16dp 16dp 0;
     border: 2dp var(--raised);
-    border-radius: 10dp;
+    border-radius: 24dp;
     background-color: var(--surface);
     overflow: hidden;
     cursor: pointer;
 }
 
+/* Under the pointer, a card gets the frame and ring of the selected one, only fainter. */
 .rom-card:hover
 {
-    border-color: var(--border-strong);
+    border-color: #ffffff;
     background-color: var(--hover);
+    box-shadow: 0 0 0 2dp rgba(47, 125, 246, 130), 0 0 0 4dp rgba(47, 125, 246, 50), 0 0 0 6dp rgba(47, 125, 246, 20);
 }
 
+/* The selected card: a white frame with a light blue ring around it, fading out
+   in steps (the renderer draws no blurred shadows). */
 .rom-card.selected
 {
-    border-color: var(--accent);
+    border-color: #ffffff;
+    box-shadow: 0 0 0 2dp rgba(47, 125, 246, 220), 0 0 0 4dp rgba(47, 125, 246, 90), 0 0 0 6dp rgba(47, 125, 246, 35);
 }
 
 .rom-art
@@ -1648,6 +1946,8 @@ img[data-icon]
 #games-grid.list
 {
     display: block;
+    margin: 0;
+    padding: 0;
 }
 
 #games-list-header
@@ -1826,9 +2126,14 @@ img[data-icon]
 }
 
 /* Game-provided logos expect a black background in either interface theme. */
+#program-transition-panel,
 #loading-panel
 {
     background-color: #000000;
+}
+
+#loading-panel
+{
     color: #e6ebf2;
 }
 
@@ -1873,17 +2178,46 @@ img[data-icon]
     bottom: 16dp;
 }
 
-#loading-icon
+/* Hide the icon until it has a source while keeping its space in the layout. */
+#loading-panel #loading-icon
 {
+    display: block;
+    flex-shrink: 0;
     width: 256dp;
     height: 256dp;
     margin-right: 28dp;
+    border-radius: 8dp;
+    visibility: hidden;
 }
 
+#loading-panel #loading-icon.shown
+{
+    visibility: visible;
+}
+
+/* A fixed width: longer texts must not move the icon. They are cut, never wider. */
 .loading-box
 {
-    min-width: 330dp;
+    flex: 0 1 520dp;
+    width: 520dp;
+    min-width: 0;
     max-width: 520dp;
+    margin-right: 16dp;
+    overflow: hidden;
+}
+
+body.narrow #loading-panel #loading-icon
+{
+    width: 160dp;
+    height: 160dp;
+    margin-right: 20dp;
+}
+
+body.compact #loading-panel #loading-icon
+{
+    width: 96dp;
+    height: 96dp;
+    margin-right: 12dp;
 }
 
 /* The game's name: it stays while what is under the bar says what is being done. */
@@ -1900,6 +2234,7 @@ img[data-icon]
 .loading-status
 {
     display: flex;
+    align-items: center;
     height: 18dp;
     margin-top: 9dp;
     font-size: 13dp;
@@ -1910,7 +2245,9 @@ img[data-icon]
 
 #loading-text
 {
-    flex: 1;
+    flex: 0 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 #loading-count
@@ -1918,23 +2255,27 @@ img[data-icon]
     color: #b4bfce;
 }
 
+/* The time left, on the line of what is being done: it takes the space up to the count. */
 #loading-eta
 {
-    min-height: 18dp;
-    margin-top: 6dp;
-    font-size: 13dp;
-    line-height: 18dp;
-    color: #b4bfce;
+    flex: 1;
+    min-width: 0;
+    margin: 0 12dp 0 8dp;
+    color: #4cc9e6;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
+/* Fixed height, with or without a text: the box keeps its size and stays centered in place. */
 #loading-hint
 {
-    min-height: 36dp;
+    height: 36dp;
     margin-top: 8dp;
     font-size: 13dp;
     line-height: 18dp;
     color: #8f9bb0;
     white-space: normal;
+    overflow: hidden;
 }
 
 .loading-track
@@ -1967,56 +2308,88 @@ img[data-icon]
     to { opacity: 1; transform: translateX(138%); }
 }
 
+/* Always in place, so nothing moves, but only seen while an NX shader cache is built; it can be
+   pressed once the shaders the game uses first are ready. */
+.loading-actions
+{
+    margin-top: 16dp;
+    text-align: center;
+    visibility: hidden;
+}
+
+.loading-actions.shown
+{
+    visibility: visible;
+}
+
+/* A fixed width: RmlUi sizes a shrink-to-fit box with an ellipsis to almost nothing when its text changes,
+   and the box does not move between "Wait..." and "Play now..." */
+.loading-continue
+{
+    display: inline-block;
+    width: 380dp;
+    max-width: 85%;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    height: 32dp;
+    padding: 0 20dp;
+    border-radius: 16dp;
+    background-color: #18233a;
+    color: #5d6a82;
+    font-size: 13dp;
+    font-weight: bold;
+    line-height: 32dp;
+    white-space: nowrap;
+    cursor: default;
+}
+
+.loading-continue.enabled
+{
+    background-color: #0093b8;
+    color: #ffffff;
+    cursor: pointer;
+}
+
+.loading-continue.enabled:hover
+{
+    background-color: #00a6cf;
+}
+
 /* ---- Status bar ---- */
 
+/* One line of controls on the chrome, without frames: what can be clicked
+   only lights up under the pointer. Every control is 22dp tall with 6dp of
+   padding, and groups are split by a separator with 8dp on both sides. */
 #status-bar
 {
     display: flex;
     align-items: center;
-    height: 34dp;
-    padding: 0 16dp;
+    height: 30dp;
+    padding: 0 12dp;
     border-top: 1dp var(--raised);
     background-color: var(--chrome);
     font-size: 13dp;
+    line-height: 16dp;
 }
 
-.status-item
+.status-separator
 {
-    padding: 3dp 5dp;
-    margin-right: 3dp;
-    border: 1dp transparent;
-    border-radius: 4dp;
+    flex-shrink: 0;
+    width: 1dp;
+    height: 14dp;
+    margin: 0 8dp;
+    background-color: var(--border);
 }
 
-.status-item.interactive
-{
-    cursor: pointer;
-}
-
-.status-item.interactive:hover
-{
-    border-color: var(--border-strong);
-}
-
-/* A setting chosen from a menu that opens above the bar. */
+/* A setting chosen from a menu: an icon, its value and an arrow. The status
+   bar and the library toolbar each give it their own frame. */
 .select
 {
     display: flex;
     align-items: center;
-    height: 24dp;
-    padding: 0 8dp 0 10dp;
-    margin-right: 8dp;
-    border: 1dp var(--border);
-    border-radius: 6dp;
-    background-color: var(--surface);
     cursor: pointer;
-}
-
-.select:hover,
-.select.open
-{
-    border-color: var(--border-strong);
-    background-color: var(--hover);
 }
 
 /* What cannot change while a game runs. */
@@ -2026,32 +2399,96 @@ img[data-icon]
     opacity: 0.5;
 }
 
-.select.active
-{
-    border-color: var(--accent);
-    background-color: var(--selection);
-}
-
-.select.locked:hover
-{
-    border-color: var(--border);
-    background-color: var(--surface);
-}
-
 .select-icon
 {
     width: 16dp;
     height: 16dp;
-    margin-right: 8dp;
+    margin-right: 6dp;
     image-color: var(--text);
 }
 
 .select-arrow
 {
-    width: 12dp;
-    height: 12dp;
-    margin-left: 8dp;
+    width: 10dp;
+    height: 10dp;
+    margin-left: 6dp;
     image-color: var(--text-muted);
+}
+
+/* In the status bar, a select has no frame: it only lights up under the pointer. */
+#status-bar .select
+{
+    height: 22dp;
+    padding: 0 6dp;
+    border-radius: 6dp;
+}
+
+#status-bar .select:hover,
+#status-bar .select.open
+{
+    background-color: var(--hover);
+}
+
+#status-bar .select.active
+{
+    background-color: var(--selection);
+}
+
+#status-bar .select.locked:hover
+{
+    background-color: transparent;
+}
+
+/* The resolution scale beside the console mode, in the same select: blue once
+   changed from 1x. */
+#docked-scale
+{
+    margin-left: 4dp;
+}
+
+#docked-scale.tuned
+{
+    color: var(--accent-text);
+}
+
+/* The size of the game image before display scaling, beside the console mode. */
+#resolution
+{
+    /* Lowered 1dp, near the baseline of the larger text. */
+    margin-left: 4dp;
+    padding-top: 2dp;
+    color: var(--text-muted);
+    font-size: 11dp;
+    white-space: nowrap;
+}
+
+#scaling-filter-text
+{
+    max-width: 220dp;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.scaling-mode
+{
+    margin-left: 4dp;
+    color: var(--text-muted);
+    font-size: 11dp;
+    font-weight: bold;
+}
+
+/* The speed settings: the bolt lights up once one of them is changed from its default. */
+#speed-settings .select-icon
+{
+    width: 14dp;
+    height: 14dp;
+    image-color: var(--text-muted);
+}
+
+#speed-settings.tuned .select-icon
+{
+    image-color: #f5b83d;
 }
 
 /* Who plays: shown when there is more than one profile. */
@@ -2061,44 +2498,216 @@ img[data-icon]
     display: none;
 }
 
-body.several-profiles #profile-separator
-{
-    display: block;
-}
-
 body.several-profiles #profile
 {
     display: flex;
+}
+
+body.several-profiles #profile-separator
+{
+    display: block;
 }
 
 #profile-text
 {
     max-width: 140dp;
     overflow: hidden;
+    white-space: nowrap;
     text-overflow: ellipsis;
+}
+
+/* Beside the volume, what the game is heard in: "5.1" green when the output
+   plays it, "5.1 > Stereo" with the stereo in green when the game offers 5.1
+   the output device cannot play, "Stereo" grey for a stereo game, "Stereo" red
+   when the player forced stereo. "5.1" and the red "Stereo" take a click, to
+   force stereo or give 5.1 back. */
+.surround-badge
+{
+    margin-left: 6dp;
+    color: var(--success);
+    font-size: 8dp;
+    font-weight: bold;
+    letter-spacing: 0.4dp;
+    text-transform: uppercase;
     white-space: nowrap;
 }
 
-body.compact #profile-text,
-body.compact #profile .select-arrow
+.surround-badge.plain
+{
+    color: var(--text-muted);
+}
+
+.surround-badge.forced
+{
+    color: var(--danger);
+}
+
+.surround-badge.switchable
+{
+    cursor: pointer;
+}
+
+/* Keeps the colour of the state while pointed at. */
+.surround-badge.switchable:hover
+{
+    opacity: 0.8;
+}
+
+.surround-source
+{
+    color: var(--text-muted);
+}
+
+/* Shaders the game left to the background, just before the speed: a small bar and the count.
+   It takes the free space, so the speed text keeps its place at the right. */
+#status-shaders
 {
     display: none;
+    flex: 1;
+    min-width: 0;
+    flex-direction: row;
+    justify-content: flex-end;
+    align-items: center;
 }
 
-body.compact #profile .select-icon
+body.shaders-background #status-shaders
 {
-    margin-right: 0;
+    display: flex;
 }
 
-.status-separator
+/* The sign of shaders being compiled, before their count: it turns until they are done. */
+.status-loader
 {
-    width: 1dp;
-    height: 16dp;
-    margin: 0 8dp 0 5dp;
-    background-color: var(--border);
+    flex-shrink: 0;
+    width: 12dp;
+    height: 12dp;
+    margin-right: 6dp;
+    image-color: var(--text-muted);
+    animation: 1s linear infinite status-spin;
 }
 
-/* Text needs a block of its own inside a flex container. */
+/* In the background compilation, the loader takes the colour of the bar beside it. */
+#status-shaders .status-loader
+{
+    image-color: #00b4d8;
+}
+
+#status-shaders.finished .status-loader
+{
+    animation: none;
+    image-color: var(--success);
+}
+
+@keyframes status-spin
+{
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
+.status-shaders-track
+{
+    flex-shrink: 0;
+    width: 56dp;
+    height: 4dp;
+    margin-right: 8dp;
+    border-radius: 2dp;
+    background-color: rgba(120, 135, 160, 80);
+    overflow: hidden;
+}
+
+#status-shaders-fill
+{
+    width: 0%;
+    height: 100%;
+    border-radius: 2dp;
+    background-color: #00b4d8;
+}
+
+#status-shaders.finished #status-shaders-fill
+{
+    background-color: var(--success);
+}
+
+#status-shaders-text
+{
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 11dp;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+/* The speed, at the right, after what the emulation is doing. */
+#status-text
+{
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-align: right;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+body.shaders-background #status-text
+{
+    flex: 0 1 auto;
+}
+
+.status-paused
+{
+    margin-right: 10dp;
+}
+
+/* The shaders being built: the loader and the count, in one colour. Inline,
+   not flex: text needs a block of its own inside a flex container. */
+.status-building
+{
+    margin-right: 10dp;
+    color: #00b4d8;
+    font-size: 11dp;
+}
+
+.status-building .status-loader
+{
+    display: inline-block;
+    vertical-align: middle;
+    image-color: #00b4d8;
+}
+
+.status-metric-value
+{
+    color: var(--accent-text);
+    font-weight: bold;
+}
+
+/* Leave room for three digits even when only one is visible. */
+.status-fps-number
+{
+    display: inline-block;
+    min-width: 20dp;
+    margin-right: 4dp;
+    text-align: right;
+}
+
+.status-firmware-label
+{
+    margin-right: 4dp;
+    text-transform: uppercase;
+}
+
+.status-firmware-label + .status-metric-value
+{
+    font-size: 11dp;
+}
+
+.status-metric-label
+{
+    color: var(--text-muted);
+    font-size: 10dp;
+    font-weight: bold;
+    letter-spacing: 0.4dp;
+}
+
 /* The sign of a speed that is not held to that of the console, after it: green while
    VSync still paces the picture, the warning colour when nothing does. */
 #status-unlocked
@@ -2106,7 +2715,7 @@ body.compact #profile .select-icon
     display: none;
     margin-left: 6dp;
     color: var(--success);
-    font-size: 22dp;
+    font-size: 20dp;
     font-weight: bold;
     line-height: 16dp;
 }
@@ -2121,34 +2730,21 @@ body.speed-uncapped #status-unlocked
     color: var(--warning);
 }
 
-#status-text
-{
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-align: right;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-}
-
-#resolution
-{
-    margin-left: 5dp;
-    border-color: var(--border);
-    background-color: var(--surface);
-    font-size: 11dp;
-    white-space: nowrap;
-}
-
-#resolution.absent,
+/* What has no room in a narrow window. */
+#status-bar .absent,
 body.compact #resolution,
 body.compact #status-bar .status-separator,
-body.compact .volume-range
+body.compact .volume-range,
+body.compact #profile-text,
+body.compact #profile .select-arrow
 {
     display: none;
 }
 
-#scaling-filter-text { max-width: 220dp; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+body.compact #profile .select-icon
+{
+    margin-right: 0;
+}
 
 /* What hides the interface says how to get it back, over the game for a
    moment. */
@@ -2181,7 +2777,7 @@ body.compact .volume-range
     font-size: 18dp;
 }
 
-/* How the game runs: one line in the corner of it, that the game shows
+/* How the game runs: a panel in the corner of it, that the game shows
    through. Its sizes are in em: its font size, which the user sets, is the
    size of all of it. */
 #performance
@@ -2191,14 +2787,15 @@ body.compact .volume-range
     left: 10dp;
     top: 10dp;
     z-index: 2;
-    align-items: center;
-    height: 2em;
-    padding: 0 0.77em 0 0.3em;
-    border-radius: 1em;
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 0.3em 0.77em 0.38em 0.77em;
+    border-radius: 0.62em;
     background-color: rgba(7, 11, 20, 150);
     color: #ffffff;
     font-size: 13dp;
     font-weight: bold;
+    white-space: nowrap;
     pointer-events: none;
 }
 
@@ -2207,16 +2804,244 @@ body.compact .volume-range
     display: flex;
 }
 
-.perf-value
+/* Preserve the original horizontal performance bar in compact mode. */
+#performance.compact
 {
-    margin-left: 0.77em;
+    flex-direction: row;
+    align-items: center;
+    height: 2em;
+    padding: 0 0.77em 0 0.3em;
+    border-radius: 1em;
+}
+
+#performance.compact .perf-value,
+#performance.compact .perf-graph,
+#performance.compact .perf-frames
+{
+    margin-left: 0.55em;
+}
+
+#performance.compact .perf-frames
+{
+    height: 1.23em;
+}
+
+#performance.compact .perf-frames div
+{
+    width: 0.1em;
+}
+
+#performance.compact .perf-fps
+{
+    font-size: 1.15em;
+    min-width: 0;
+    margin-left: 0.2em;
+}
+
+/* Fixed widths, right-aligned: the bar does not move as the values change. FPS and the
+   longest frame keep room for three figures, CPU and GPU for two. */
+#performance.compact .perf-fps,
+#performance.compact .perf-longest,
+#performance.compact .perf-cpu,
+#performance.compact .perf-gpu
+{
+    min-width: 1.2em;
+    text-align: right;
+}
+
+#performance.compact .perf-fps
+{
+    min-width: 1.6em;
+}
+
+#performance.compact .perf-longest
+{
+    min-width: 1.6em;
+    margin-left: 0.3em;
+    font-size: 0.85em;
+}
+
+#performance.compact .perf-shaders
+{
+    margin-left: 0.91em; /* Same spacing as 0.77em at the base font size. */
+}
+
+/* Two small lines in the compact bar (ms over max, the VRAM over its label), the size of
+   the min/avg/max labels. Not a .perf-unit: it has its own size, colour and spacing. */
+.perf-stack
+{
+    margin-left: 0.3em;
+    color: #8fb8ff;
+    font-size: 0.66em;
+    line-height: 1.2em;
+    text-align: center;
+}
+
+.perf-stack.perf-vram-stack
+{
+    margin-left: 0.45em;
+    color: #ff8c1a;
+    font-size: 0.65em;
+}
+
+
+.perf-fps-group
+{
+    display: flex;
+    align-items: center;
+}
+
+.perf-fps-cell
+{
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 1.65em;
+    margin-left: 0.18em;
+}
+
+.perf-unlocked + .perf-fps-cell
+{
+    margin-left: 0.5em;
+}
+
+.perf-fps-label
+{
+    color: #8fb8ff;
+    font-size: 0.66em;
+    line-height: 1.2em;
+}
+
+#performance.compact .perf-fps-cell .perf-value
+{
+    min-width: 0;
+    margin-left: 0;
+    font-size: 0.85em;
+    line-height: 1.1em;
+    text-align: center;
+}
+
+.perf-head
+{
+    display: flex;
+    align-items: center;
+    height: 1.85em;
+}
+
+.perf-head .perf-fps
+{
+    font-size: 1.38em;
+}
+
+.perf-table
+{
+    display: flex;
+    margin-top: 0.15em;
+}
+
+.perf-labels,
+.perf-cells
+{
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+}
+
+.perf-labels
+{
+    margin-right: 0.92em;
+}
+
+.perf-values
+{
+    display: flex;
+    align-items: center;
+    height: 1.54em;
+}
+
+.perf-values.tall
+{
+    height: 2.77em;
+}
+
+.perf-label
+{
+    height: 1.81em;
+    line-height: 1.81em;
+    color: #8fb8ff;
+    font-size: 0.85em;
+}
+
+.perf-label.tall
+{
+    height: 3.26em;
+    line-height: 3.26em;
+}
+
+.perf-label.time
+{
+    color: #edc254;
+}
+
+.perf-label.process
+{
+    color: #4fb0e0;
+}
+
+.perf-label.gpu
+{
+    color: #8cd44f;
+}
+
+.perf-label.system
+{
+    color: #cc73b3;
+}
+
+.perf-name
+{
+    margin-top: 0.15em;
+    color: #c5d3ea;
+    font-size: 0.85em;
+    font-weight: normal;
+    line-height: 1.5em;
+}
+
+.perf-frames
+{
+    display: flex;
+    align-items: flex-end;
+    height: 2.46em;
+    border-radius: 0.15em;
+    background-color: rgba(143, 184, 255, 28);
+    overflow: hidden;
+}
+
+.perf-frames div
+{
+    box-sizing: border-box;
+    width: 0.12em;
+    height: 0;
+    border-top: 0.12em #a9c8ff;
+    background-color: rgba(143, 184, 255, 70);
+}
+
+.perf-frames div.stutter
+{
+    border-top-color: #ffbd7a;
+    background-color: rgba(255, 189, 122, 200);
+}
+
+.perf-frames div.freeze
+{
+    border-top-color: #ff6b6b;
+    background-color: rgba(255, 107, 107, 220);
 }
 
 /* The first keeps its width as its figures change: nothing after it moves. */
 .perf-fps
 {
     min-width: 1.85em;
-    margin-left: 0.46em;
     text-align: right;
 }
 
@@ -2273,6 +3098,11 @@ body.compact .volume-range
     margin-left: 0.54em;
 }
 
+.perf-mark.low
+{
+    margin-left: 0;
+}
+
 .perf-unit
 {
     margin-left: 0.3em;
@@ -2300,7 +3130,6 @@ body.compact .volume-range
     display: flex;
     align-items: flex-end;
     height: 1.23em;
-    margin-left: 0.77em;
     border-radius: 0.15em;
     background-color: rgba(143, 184, 255, 28);
     overflow: hidden;
@@ -2340,16 +3169,47 @@ body.compact .volume-range
     display: none;
 }
 
-/* Status-bar graphics controls expand upward so nested filter lists stay in the window. */
-#popup-menu.graphics-popup .menu-item.has-submenu > .menu-anchor > .menu-popup
+/* PopupMenu places submenus itself so they stay in the window. */
+#popup-menu .menu-item.has-submenu > .menu-anchor > .menu-popup
 {
     display: none;
 }
-#popup-menu.graphics-popup .menu-item.submenu-open > .menu-anchor > .menu-popup
+#popup-menu .menu-item.submenu-open > .menu-anchor > .menu-popup
 {
     display: inline-block;
     pointer-events: auto;
 }
+
+/* Menus opened from the status bar: a little smaller than the menu bar's. */
+#popup-menu.status-popup .menu-popup
+{
+    min-width: 180dp;
+    padding: 4dp 0;
+    font-size: 13dp;
+}
+
+#popup-menu.status-popup .menu-item
+{
+    padding: 5dp 10dp;
+}
+
+#popup-menu.status-popup .menu-heading
+{
+    padding: 5dp 14dp 2dp 14dp;
+    font-size: 10dp;
+}
+
+#popup-menu.status-popup .menu-separator
+{
+    margin: 4dp 10dp;
+}
+
+#popup-menu.status-popup .menu-range input.range
+{
+    width: 80dp;
+}
+
+/* Status-bar graphics controls expand upward so nested filter lists stay in the window. */
 #popup-menu.graphics-popup .menu-item > .menu-anchor
 {
     top: auto;
@@ -2359,10 +3219,3 @@ body.compact .volume-range
     z-index: 1;
 }
 
-.scaling-mode
-{
-    margin-left: 6dp;
-    font-size: 11dp;
-    color: var(--text-muted);
-}
-.scaling-mode.absent { display: none; }

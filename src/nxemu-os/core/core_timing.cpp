@@ -5,6 +5,7 @@
 #include <mutex>
 #include <string>
 #include <tuple>
+#include <boost/container/small_vector.hpp>
 #include "core/hle_execution_time.h"
 #include "os_settings.h"
 
@@ -43,17 +44,25 @@ public:
     bool IsValid() const { return timer && wake; }
     void Notify() { SetEvent(wake); }
     bool WaitForNotification() { return WaitForSingleObject(wake, INFINITE) == WAIT_OBJECT_0; }
-    bool Wait(s64 ns) {
+    // late_ns is how long after its due time the timer fired, or -1 if woken by Notify
+    bool Wait(s64 ns, s64& late_ns) {
         // Round up to the API's 100 ns units. The caller always rechecks the
         // emulated clock; a host timeout alone never makes an event due.
         LARGE_INTEGER due{.QuadPart = -(ns / 100 + (ns % 100 != 0))};
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         if (!SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0)) return false;
         const HANDLE handles[]{wake, timer};
-        return WaitForMultipleObjects(2, handles, FALSE, INFINITE) != WAIT_FAILED;
+        const DWORD result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+        late_ns = result == WAIT_OBJECT_0 + 1
+                      ? std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count() - ns
+                      : -1;
+        return result != WAIT_FAILED;
     }
 private:
     HANDLE timer{}, wake{};
 };
+
+constexpr s64 min_timer_wait_margin_ns = 100'000;
 #endif
 
 
@@ -66,6 +75,8 @@ struct CoreTiming::Event {
     u64 fifo_order;
     std::weak_ptr<EventType> type;
     s64 reschedule_time;
+    // Identity of the type for unscheduling, without locking the weak pointer of each event.
+    const EventType* type_ptr{};
     heap_t::handle_type handle{};
 
     // Sort by time, unless the times are the same, in which case sort by
@@ -186,11 +197,46 @@ void CoreTiming::ScheduleEvent(std::chrono::nanoseconds ns_into_future,
         std::scoped_lock scope{basic_lock};
         const auto next_time{absolute_time ? ns_into_future : GetGlobalTimeNs() + ns_into_future};
 
-        auto h{event_queue.emplace(Event{next_time.count(), event_fifo_id++, event_type, 0})};
+        heap_t::handle_type h{event_queue.emplace(
+            Event{next_time.count(), event_fifo_id++, event_type, 0, event_type.get()})};
         (*h).handle = h;
     }
 
     NotifyEvent();
+}
+
+void CoreTiming::RescheduleEvent(std::chrono::nanoseconds ns_into_future,
+                                 const std::shared_ptr<EventType>& event_type, bool absolute_time) {
+    bool wake;
+    {
+        std::scoped_lock scope{basic_lock};
+        const s64 next_time{
+            (absolute_time ? ns_into_future : GetGlobalTimeNs() + ns_into_future).count()};
+        const EventType* const target = event_type.get();
+        boost::container::small_vector<heap_t::handle_type, 4> found;
+        for (heap_t::iterator itr = event_queue.begin(); itr != event_queue.end(); ++itr) {
+            if (itr->type_ptr == target) {
+                found.push_back(itr->handle);
+            }
+        }
+        // The timing thread waits for the earliest deadline it saw, which is never later than
+        // the current top: an event at or after the top needs no wake up.
+        wake = event_queue.empty() || next_time < event_queue.top().time;
+        event_type->sequence_number++;
+        if (found.empty()) {
+            heap_t::handle_type h{event_queue.emplace(Event{next_time, event_fifo_id++, event_type, 0, target})};
+            (*h).handle = h;
+        } else {
+            for (size_t i = 1; i < found.size(); ++i) {
+                event_queue.erase(found[i]);
+            }
+            event_queue.update(found[0],
+                               Event{next_time, event_fifo_id++, event_type, 0, target, found[0]});
+        }
+    }
+    if (wake) {
+        NotifyEvent();
+    }
 }
 
 void CoreTiming::ScheduleLoopingEvent(std::chrono::nanoseconds start_time,
@@ -201,8 +247,8 @@ void CoreTiming::ScheduleLoopingEvent(std::chrono::nanoseconds start_time,
         std::scoped_lock scope{basic_lock};
         const auto next_time{absolute_time ? start_time : GetGlobalTimeNs() + start_time};
 
-        auto h{event_queue.emplace(
-            Event{next_time.count(), event_fifo_id++, event_type, resched_time.count()})};
+        heap_t::handle_type h{event_queue.emplace(Event{next_time.count(), event_fifo_id++, event_type,
+                                         resched_time.count(), event_type.get()})};
         (*h).handle = h;
     }
 
@@ -214,10 +260,10 @@ void CoreTiming::UnscheduleEvent(const std::shared_ptr<EventType>& event_type,
     {
         std::scoped_lock lk{basic_lock};
 
-        std::vector<heap_t::handle_type> to_remove;
-        for (auto itr = event_queue.begin(); itr != event_queue.end(); itr++) {
-            const Event& e = *itr;
-            if (e.type.lock().get() == event_type.get()) {
+        const EventType* const target = event_type.get();
+        boost::container::small_vector<heap_t::handle_type, 4> to_remove;
+        for (heap_t::iterator itr = event_queue.begin(); itr != event_queue.end(); ++itr) {
+            if (itr->type_ptr == target) {
                 to_remove.push_back(itr->handle);
             }
         }
@@ -313,7 +359,8 @@ std::optional<s64> CoreTiming::Advance() {
                 }
 
                 event_queue.update(evt.handle, Event{next_time, event_fifo_id++, evt.type,
-                                                     next_schedule_time, evt.handle});
+                                                     next_schedule_time, evt.type_ptr,
+                                                     evt.handle});
             }
         }
 
@@ -335,11 +382,11 @@ void CoreTiming::ThreadLoop() {
             const auto next_time = Advance();
             if (next_time) {
                 // There are more events left in the queue, wait until the next event.
-                auto wait_time = *next_time - GetGlobalTimeNs().count();
+                s64 wait_time = WaitTimeNs(*next_time);
                 if (wait_time > 0) {
 #ifdef _WIN32
                     while (!paused && !event.IsSet() && wait_time > 0) {
-                        wait_time = *next_time - GetGlobalTimeNs().count();
+                        wait_time = WaitTimeNs(*next_time);
                         if (wait_time <= 0) break;
                         if (UsesSharedCpuClock() && windows_timer_wait) {
                             // Serialize the snapshot with compilation-end notification
@@ -354,10 +401,15 @@ void CoreTiming::ThreadLoop() {
                             bool ok = true;
                             if (blocked) {
                                 ok = windows_timer_wait->WaitForNotification();
-                            } else if (wait_time > timer_resolution_ns) {
-                                // The timer fires on the first system tick after its due time.
-                                // Stop one tick early and finish below the resolution here.
-                                ok = windows_timer_wait->Wait(wait_time - timer_resolution_ns);
+                            } else if (wait_time > timer_wait_margin_ns) {
+                                // Stop as early as the timer has recently fired late, and finish
+                                // below that here. A timer bound to the system tick needs one tick.
+                                s64 late_ns;
+                                ok = windows_timer_wait->Wait(wait_time - timer_wait_margin_ns, late_ns);
+                                if (ok && late_ns >= 0) {
+                                    const s64 late = std::max(min_timer_wait_margin_ns, std::min(late_ns, timer_resolution_ns));
+                                    timer_wait_margin_ns = late > timer_wait_margin_ns ? late : timer_wait_margin_ns - (timer_wait_margin_ns - late) / 256;
+                                }
                             } else {
 #if defined(_M_X64) || defined(ARCHITECTURE_x86_64)
                                 Common::X64::MicroSleep();
@@ -434,6 +486,12 @@ void CoreTiming::Reset() {
     has_started = false;
 }
 
+s64 CoreTiming::WaitTimeNs(s64 deadline) const {
+    if (UsesSharedCpuClock())
+        return shared_clock.HostWaitNs(static_cast<u64>(deadline));
+    return deadline - GetGlobalTimeNs().count();
+}
+
 std::chrono::nanoseconds CoreTiming::GetGlobalTimeNs() const {
     if (UsesSharedCpuClock()) return std::chrono::nanoseconds{shared_clock.Now()};
     if (is_multicore) [[likely]] {
@@ -456,6 +514,7 @@ std::chrono::microseconds CoreTiming::GetGlobalTimeUs() const {
 #ifdef _WIN32
 void CoreTiming::SetTimerResolutionNs(std::chrono::nanoseconds ns) {
     timer_resolution_ns = ns.count();
+    timer_wait_margin_ns = timer_resolution_ns;
 }
 #endif
 

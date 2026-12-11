@@ -70,6 +70,7 @@ IApplicationManagerInterface::IApplicationManagerInterface(Core::System& system_
         {68, nullptr, "ResumeApplicationApplyDelta"},
         {69, nullptr, "CalculateApplicationApplyDeltaRequiredSize"},
         {70, D<&IApplicationManagerInterface::ResumeAll>, "ResumeAll"},
+        {71, D<&IApplicationManagerInterface::GetStorageSize>, "GetStorageSize"},
         {80, nullptr, "RequestDownloadApplication"},
         {81, nullptr, "RequestDownloadAddOnContent"},
         {82, nullptr, "DownloadApplication"},
@@ -296,6 +297,7 @@ IApplicationManagerInterface::IApplicationManagerInterface(Core::System& system_
         {3013, nullptr, "IsGameCardEnabled"},
         {3014, nullptr, "IsLocalContentShareEnabled"},
         {3050, nullptr, "ListAssignELicenseTaskResult"},
+        {4105, D<&IApplicationManagerInterface::Unknown4105>, "Unknown4105"},
         {9999, nullptr, "GetApplicationCertificate"},
     };
     // clang-format on
@@ -304,6 +306,12 @@ IApplicationManagerInterface::IApplicationManagerInterface(Core::System& system_
 }
 
 IApplicationManagerInterface::~IApplicationManagerInterface() = default;
+
+// Firmware 23 HOME compatibility, Eden #4427 (semantics remain unknown).
+Result IApplicationManagerInterface::Unknown4105() {
+    LOG_DEBUG(Service_NS, "(STUBBED) command 4105");
+    R_SUCCEED();
+}
 
 void IApplicationManagerInterface::GetApplicationControlDataRequest(HLERequestContext& ctx) {
     IReadOnlyApplicationControlDataInterface(system).GetApplicationControlDataRequest(ctx);
@@ -435,6 +443,15 @@ Result IApplicationManagerInterface::GetFreeSpaceSize(Out<s64> out_free_space_si
                                                       u64 storage_id) {
     LOG_DEBUG(Service_NS, "called");
     R_RETURN(IContentManagementInterface(system).GetFreeSpaceSize(out_free_space_size, storage_id));
+}
+
+Result IApplicationManagerInterface::GetStorageSize(Out<s64> out_total_space_size,
+                                                    Out<s64> out_free_space_size,
+                                                    u8 storage_id) {
+    LOG_DEBUG(Service_NS, "called, storage_id={}", storage_id);
+    IContentManagementInterface content_management(system);
+    R_TRY(content_management.GetTotalSpaceSize(out_total_space_size, storage_id));
+    R_RETURN(content_management.GetFreeSpaceSize(out_free_space_size, storage_id));
 }
 
 Result IApplicationManagerInterface::GetSdCardMountStatusChangedEvent(

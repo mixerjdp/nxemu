@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <tuple>
 #include <functional>
 #include <memory>
@@ -12,6 +13,7 @@
 #include <numeric>
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "yuzu_common/common_types.h"
@@ -20,11 +22,13 @@
 #include "yuzu_common/lru_cache.h"
 #include "yuzu_common/range_sets.h"
 #include "yuzu_common/readback_reference.h"
+#include "yuzu_common/recursive_mutex.h"
 #include "yuzu_common/scope_exit.h"
 #include "yuzu_common/settings.h"
 #include "yuzu_common/slot_vector.h"
 #include "yuzu_video_core/buffer_cache/buffer_base.h"
 #include "yuzu_video_core/buffer_cache/empty_storage_buffer_warning.h"
+#include "yuzu_video_core/buffer_cache/gpu_modified_ranges.h"
 #include "yuzu_video_core/buffer_cache/uniform_stream_reuse.h"
 #include "yuzu_video_core/control/channel_state_cache.h"
 #include "yuzu_video_core/delayed_destruction_ring.h"
@@ -114,6 +118,13 @@ public:
     GPUVAddr index_buffer_sparse_gpu_addr = 0;
     std::array<Binding, NUM_VERTEX_BUFFERS> vertex_buffers;
     std::array<std::array<Binding, NUM_GRAPHICS_UNIFORM_BUFFERS>, NUM_STAGES> uniform_buffers;
+    struct UniformSource {
+        GPUVAddr address{};
+        u64 mapping_generation{};
+        u64 deleted_buffers_epoch{};
+    };
+    std::array<std::array<UniformSource, NUM_GRAPHICS_UNIFORM_BUFFERS>, NUM_STAGES>
+        uniform_sources{};
     std::array<std::array<Binding, NUM_STORAGE_BUFFERS>, NUM_STAGES> storage_buffers;
     std::array<std::array<TextureBufferBinding, NUM_TEXTURE_BUFFERS>, NUM_STAGES> texture_buffers;
     std::array<Binding, NUM_TRANSFORM_FEEDBACK_BUFFERS> transform_feedback_buffers;
@@ -132,15 +143,15 @@ public:
 
     std::array<u32, NUM_STAGES> enabled_storage_buffers{};
     std::array<u32, NUM_STAGES> written_storage_buffers{};
+    std::array<u32, NUM_STAGES> untracked_storage_buffers{};
     u32 enabled_compute_storage_buffers = 0;
     u32 written_compute_storage_buffers = 0;
+    u32 untracked_compute_storage_buffers = 0;
 
     std::array<u32, NUM_STAGES> enabled_texture_buffers{};
     std::array<u32, NUM_STAGES> written_texture_buffers{};
-    std::array<u32, NUM_STAGES> image_texture_buffers{};
     u32 enabled_compute_texture_buffers = 0;
     u32 written_compute_texture_buffers = 0;
-    u32 image_compute_texture_buffers = 0;
 
     std::array<u32, 16> uniform_cache_hits{};
     std::array<u32, 16> uniform_cache_shots{};
@@ -148,11 +159,6 @@ public:
     u32 uniform_buffer_skip_cache_size = DEFAULT_SKIP_CACHE_SIZE;
 
     bool has_deleted_buffers = false;
-
-    std::array<u32, NUM_STAGES> dirty_uniform_buffers{};
-    std::array<u32, NUM_STAGES> fast_bound_uniform_buffers{};
-    std::array<std::array<u32, NUM_GRAPHICS_UNIFORM_BUFFERS>, NUM_STAGES>
-        uniform_buffer_binding_sizes{};
 };
 
 template <class P>
@@ -174,22 +180,9 @@ class BufferCache : public VideoCommon::ChannelSetupCaches<BufferCacheChannelInf
         return (device_addr % page_size + size + page_size - 1) / page_size;
     }
 
-    static constexpr bool IS_OPENGL = P::IS_OPENGL;
-    static constexpr bool HAS_PERSISTENT_UNIFORM_BUFFER_BINDINGS =
-        P::HAS_PERSISTENT_UNIFORM_BUFFER_BINDINGS;
-    static constexpr bool HAS_FULL_INDEX_AND_PRIMITIVE_SUPPORT =
-        P::HAS_FULL_INDEX_AND_PRIMITIVE_SUPPORT;
-    static constexpr bool NEEDS_BIND_UNIFORM_INDEX = P::NEEDS_BIND_UNIFORM_INDEX;
-    static constexpr bool NEEDS_BIND_STORAGE_INDEX = P::NEEDS_BIND_STORAGE_INDEX;
-    static constexpr bool USE_MEMORY_MAPS = P::USE_MEMORY_MAPS;
-    static constexpr bool SEPARATE_IMAGE_BUFFERS_BINDINGS = P::SEPARATE_IMAGE_BUFFER_BINDINGS;
-    static constexpr bool USE_MEMORY_MAPS_FOR_UPLOADS = P::USE_MEMORY_MAPS_FOR_UPLOADS;
-
     static constexpr s64 DEFAULT_EXPECTED_MEMORY = 512_MiB;
     static constexpr s64 DEFAULT_CRITICAL_MEMORY = 1_GiB;
     static constexpr s64 TARGET_THRESHOLD = 4_GiB;
-
-    // Debug Flags.
 
     static constexpr bool DISABLE_DOWNLOADS = true;
 
@@ -202,6 +195,8 @@ class BufferCache : public VideoCommon::ChannelSetupCaches<BufferCacheChannelInf
 
     struct OverlapResult {
         boost::container::small_vector<BufferId, 16> ids;
+        /// Large buffers that only share a single caching page: deleted instead of joined
+        boost::container::small_vector<BufferId, 2> cut;
         DAddr begin;
         DAddr end;
         bool has_stream_leap = false;
@@ -216,9 +211,23 @@ public:
 
     void WriteMemory(DAddr device_addr, u64 size);
 
+    void EngineWriteMemory(DAddr device_addr, u64 size);
+
+    /// The CPU will likely write the range but has not yet: marks it CPU-modified from its
+    /// start up to the first page holding GPU-written data, and returns the bytes marked
+    [[nodiscard]] u64 WriteMemoryAhead(DAddr device_addr, u64 size);
+
+    /// The CPU wrote somewhere in the range: keeps what the GPU wrote there
+    void CoarseWriteMemory(DAddr device_addr, u64 size);
+
     void CachedWriteMemory(DAddr device_addr, u64 size);
 
     bool OnCPUWrite(DAddr device_addr, u64 size);
+
+    template <typename Wait>
+    void WaitInPlaceReads(DAddr device_addr, u64 size, Wait&& wait) {
+        device_memory.ReleaseInPlaceReads(device_addr, size, std::forward<Wait>(wait));
+    }
 
     void DownloadMemory(DAddr device_addr, u64 size);
 
@@ -230,12 +239,24 @@ public:
 
     void DisableGraphicsUniformBuffer(size_t stage, u32 index);
 
+    /// Decode thread, without the cache lock
+    bool PrefetchUniform(size_t stage, u32 index, DAddr device_addr, u32 max_size,
+                         UniformPrefetch& prefetch);
+    u64 UniformPrefetchPosition();
+
+    void ApplyUniformPrefetch(size_t stage, u32 index, const UniformPrefetch& prefetch);
+    void ResetUniformPrefetch(u64 position);
+
     void UpdateGraphicsBuffers(bool is_indexed);
 
     void UpdateComputeBuffers();
 
     /// Brings what the GPU wrote in assembled buffers back to the buffers of their parts, once the
     /// draw or dispatch writing them is recorded
+    [[nodiscard]] bool HasSparseWrites() const noexcept {
+        return !sparse_writes.empty();
+    }
+
     void CopySparseWrites();
 
     void BindHostGeometryBuffers(bool is_indexed);
@@ -270,9 +291,7 @@ public:
         return std::span(compute_write_tracking.data(), compute_write_tracking_slots * 2);
     }
 
-    [[nodiscard]] auto WriteTrackBitmap()
-        requires(!IS_OPENGL)
-    {
+    [[nodiscard]] decltype(std::declval<Runtime&>().WriteTrackBitmap()) WriteTrackBitmap() {
         return runtime.WriteTrackBitmap();
     }
 
@@ -298,23 +317,36 @@ public:
 
     void UnbindGraphicsStorageBuffers(size_t stage);
 
+    /// Binds a range the host chose, one device-contiguous run of GPU memory, as a graphics
+    /// storage buffer. Returns the bound address, aligned down for the host, and size, or zeros
+    /// when nothing could be bound.
+    std::pair<GPUVAddr, u32> BindGraphicsStorageBufferRange(size_t stage, size_t ssbo_index,
+                                                            GPUVAddr gpu_addr, u32 size,
+                                                            bool is_written);
+
     void BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                   bool is_written);
+                                   bool is_written, bool untracked_writes_only);
 
     void UnbindGraphicsTextureBuffers(size_t stage);
 
     void BindGraphicsTextureBuffer(size_t stage, size_t tbo_index, GPUVAddr gpu_addr, u32 size,
-                                   PixelFormat format, bool is_written, bool is_image);
+                                   PixelFormat format, bool is_written);
 
     void UnbindComputeStorageBuffers();
 
     void BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                  bool is_written);
+                                  bool is_written, bool untracked_writes_only);
 
     void UnbindComputeTextureBuffers();
 
     void BindComputeTextureBuffer(size_t tbo_index, GPUVAddr gpu_addr, u32 size, PixelFormat format,
-                                  bool is_written, bool is_image);
+                                  bool is_written);
+
+    /// Whether `[gpu_addr, gpu_addr + size)` maps to one device-contiguous range that ObtainBuffer
+    /// can return at an offset aligned to `required_alignment` (power-of-two alignments only;
+    /// the caller checks others on the returned offset). Changes no cache state.
+    [[nodiscard]] bool CanObtainContinuousBuffer(GPUVAddr gpu_addr, u32 size,
+                                                 u32 required_alignment = 1) const;
 
     [[nodiscard]] std::pair<Buffer*, u32> ObtainBuffer(GPUVAddr gpu_addr, u32 size,
                                                        ObtainBufferSynchronize sync_info,
@@ -340,7 +372,17 @@ public:
     /// Pop asynchronous downloads
     void PopAsyncFlushes();
     void PopAsyncBuffers();
+
+    /// Applies the page releases PopAsyncFlushes queued, without the cache mutex
+    void ApplyQueuedReleases() {
+        device_memory.ApplyQueuedReleases();
+    }
+
     void InvalidateReadbackReferences(DAddr device_addr, u64 size);
+
+    /// Whether DMACopy accelerates this copy; otherwise MaxwellDMA copies it through tracked
+    /// guest memory writes. Caller holds the mutex.
+    [[nodiscard]] bool AcceptsDMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 amount);
 
     bool DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 amount);
 
@@ -353,6 +395,29 @@ public:
     /// CPU until it is published.
     [[nodiscard]] bool AwaitsProtectedDownload(DAddr addr, size_t size) const noexcept {
         return protected_download_pages.Any(addr, size);
+    }
+
+    /// Wait until every protected download overlapping the exact byte range is published.
+    void WaitProtectedDownload(DAddr addr, size_t size) const noexcept {
+        while (protected_download_pages.Any(addr, size)) {
+            const u64 epoch = protected_download_epoch.load(std::memory_order_acquire);
+            bool hit = false;
+            {
+                std::scoped_lock lk{protected_downloads_mutex};
+                protected_downloads.ForEachInRange(addr, size,
+                                                   [&](DAddr, DAddr, s32) { hit = true; });
+            }
+            if (!hit) {
+                return;
+            }
+            protected_download_epoch.wait(epoch, std::memory_order_acquire);
+        }
+    }
+
+    /// Lock-free: true when at least one committed batch marked its pages read-cached.
+    /// Keeps hot-toggling skip_readback_wait on mid-game from bypassing already-committed batches.
+    [[nodiscard]] bool HasReadCachedProtectedDownloads() const noexcept {
+        return full_read_cached_batches.load(std::memory_order_acquire) != 0;
     }
 
     /// Return true when every GPU write in the region waits in a download that keeps it
@@ -371,7 +436,17 @@ public:
     }
 
     [[nodiscard]] bool MayHaveGpuWrites(DAddr addr, size_t size) const noexcept {
-        return gpu_write_history.MayHaveWrites(addr, size);
+        return gpu_modified_pages.Any(addr, size);
+    }
+
+    /// Lock-free: false proves that no compute dispatch ever wrote this memory
+    [[nodiscard]] bool MayHaveComputeWrites(DAddr addr, size_t size) const noexcept {
+        return compute_writes.MayHaveWrites(addr, size);
+    }
+
+    /// Lock-free: changes when a dispatch writes a page no dispatch wrote before
+    [[nodiscard]] u64 ComputeWriteEpoch() const noexcept {
+        return compute_writes.Epoch();
     }
 
     /// Return true when a region is registered on the cache
@@ -385,6 +460,25 @@ public:
         current_draw_indirect = current_draw_indirect_;
     }
 
+    [[nodiscard]] u64 DeletedBuffersEpoch() const noexcept {
+        return deleted_buffers_epoch;
+    }
+
+    [[nodiscard]] u64 GpuWriteEpoch() const noexcept {
+        return gpu_write_epoch;
+    }
+
+    [[nodiscard]] bool HasSparseBindings() const noexcept {
+        return has_bound_sparse || has_written_sparse;
+    }
+
+    // False when the update deleted a buffer or bound a sparse one: kept bindings may be stale
+    [[nodiscard]] bool RebindIndexBuffer();
+    [[nodiscard]] bool UpdateKeptDrawBuffers(bool is_indexed);
+    [[nodiscard]] bool UpdateKeptGraphicsBuffers(bool is_indexed);
+
+    void BindKeptUniformBuffer(size_t stage, u32 index);
+
     [[nodiscard]] std::pair<Buffer*, u32> GetDrawIndirectCount();
 
     [[nodiscard]] std::pair<Buffer*, u32> GetDrawIndirectBuffer();
@@ -397,7 +491,7 @@ public:
         } while (channel_state->has_deleted_buffers);
     }
 
-    std::recursive_mutex mutex;
+    Common::RecursiveMutex mutex;
     Runtime& runtime;
 
 private:
@@ -428,11 +522,6 @@ private:
         }
     }
 
-    static bool IsRangeGranular(DAddr device_addr, size_t size) {
-        return (device_addr & ~Core::DEVICE_PAGEMASK) ==
-               ((device_addr + size) & ~Core::DEVICE_PAGEMASK);
-    }
-
     void RunGarbageCollector();
 
     void BindHostIndexBuffer();
@@ -443,7 +532,7 @@ private:
 
     void BindHostGraphicsUniformBuffers(size_t stage);
 
-    void BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 binding_index, bool needs_bind);
+    void BindHostGraphicsUniformBuffer(size_t stage, u32 index);
 
     void BindHostGraphicsStorageBuffers(size_t stage);
 
@@ -488,6 +577,21 @@ private:
     /// A tracked write is one the bitmap of written pages records
     void MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u32 size, bool tracked = false);
 
+    void MarkWrittenWithoutReadback(BufferId buffer_id, DAddr device_addr, u32 size);
+
+    void MarkGpuWriteHistory(DAddr device_addr, u64 size) noexcept {
+        gpu_write_history.Mark(device_addr, size);
+        ++gpu_write_epoch;
+    }
+
+    void MarkRegionAsGpuModified(DAddr device_addr, u64 size) {
+        MarkGpuWriteHistory(device_addr, size);
+        if (binding_compute) {
+            compute_writes.Mark(device_addr, size);
+        }
+        memory_tracker.MarkRegionAsGpuModified(device_addr, size);
+    }
+
     /// Write tracking words of a written binding, or disabled ones when it cannot be tracked
     bool SetWriteTrackingSlot(u32 slot, DAddr device_addr, u32 texel_size);
 
@@ -514,16 +618,15 @@ private:
     bool SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size,
                            boost::container::small_vector<BufferCopy, 4>& uploads);
 
-    void UploadMemory(Buffer& buffer, u64 total_size_bytes, u64 largest_copy,
-                      std::span<BufferCopy> copies);
-
-    void ImmediateUploadMemory(Buffer& buffer, u64 largest_copy,
-                               std::span<const BufferCopy> copies);
+    void UploadMemory(Buffer& buffer, u64 total_size_bytes, std::span<BufferCopy> copies);
 
     void SplitAroundGpuWrittenResults(DAddr buffer_addr, const BufferCopy& copy,
                                       std::vector<BufferCopy>& out) const;
 
     void MappedUploadMemory(Buffer& buffer, u64 total_size_bytes, std::span<BufferCopy> copies);
+
+    /// One staging buffer for `copies` (src offsets relative to it).
+    void MappedUploadSlice(Buffer& buffer, u64 total_size_bytes, std::span<BufferCopy> copies);
 
     void DownloadBufferMemory(Buffer& buffer_id);
 
@@ -537,13 +640,9 @@ private:
     [[nodiscard]] TextureBufferBinding GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
                                                                PixelFormat format);
 
-    [[nodiscard]] std::span<const u8> ImmediateBufferWithData(DAddr device_addr, size_t size);
-
-    [[nodiscard]] std::span<u8> ImmediateBuffer(size_t wanted_capacity);
-
-    [[nodiscard]] bool HasFastUniformBufferBound(size_t stage, u32 binding_index) const noexcept;
-
     void ClearDownload(DAddr base_addr, u64 size);
+
+    void DiscardOverwrittenGpuData(DAddr device_addr, u64 size);
 
     void InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
                                     std::span<const u8> inlined_buffer);
@@ -552,6 +651,13 @@ private:
 
     // Owned by this cache: a new renderer/scheduler must never reuse retired staging offsets.
     UniformStreamReuse<Runtime> uniform_stream_reuse;
+
+    std::array<std::array<std::atomic<u32>, NUM_GRAPHICS_UNIFORM_BUFFERS>, NUM_STAGES>
+        prefetch_sizes{};
+    std::array<std::array<UniformPrefetch, NUM_GRAPHICS_UNIFORM_BUFFERS>, NUM_STAGES>
+        prefetch_slots{};
+    bool prefetch_slots_used{};
+    const void* prefetch_channel{};
 
     Common::SlotVector<Buffer> slot_buffers;
     DelayedDestructionRing<Buffer, 8> delayed_destruction_ring;
@@ -648,11 +754,57 @@ private:
     u64 sparse_bind_tick = 0;
     bool has_bound_sparse = false;
     bool has_written_sparse = false;
+    u64 deleted_buffers_epoch = 0;
+    u64 gpu_write_epoch = 0;
     u64 content_version = 0;
 
+    void AddGpuModifiedRange(DAddr addr, u64 size) {
+        if (size == 0) {
+            return;
+        }
+        gpu_modified_ranges.Add(addr, size);
+        gpu_modified_pages.Set(addr, size);
+    }
+
+    void ClearGpuModifiedPages(DAddr addr, u64 size) {
+        if (size == 0 || addr > std::numeric_limits<DAddr>::max() - size) {
+            return;
+        }
+        constexpr u64 PAGE_SIZE = decltype(gpu_modified_pages)::PAGE_SIZE;
+        const DAddr first_page = Common::AlignDown(addr, PAGE_SIZE);
+        const DAddr last_end = Common::AlignUp(addr + size, PAGE_SIZE);
+        if (gpu_modified_ranges.Empty()) {
+            gpu_modified_pages.Clear(first_page, last_end - first_page);
+            return;
+        }
+        DAddr cursor = first_page;
+        gpu_modified_ranges.ForEachInRange(
+            first_page, last_end - first_page, [&](DAddr start, DAddr end) {
+                const DAddr start_page = Common::AlignDown(start, PAGE_SIZE);
+                if (start_page > cursor) {
+                    gpu_modified_pages.Clear(cursor, start_page - cursor);
+                }
+                cursor = std::max(cursor, Common::AlignUp(end, PAGE_SIZE));
+            });
+        if (cursor < last_end) {
+            gpu_modified_pages.Clear(cursor, last_end - cursor);
+        }
+    }
+
+    void SubtractGpuModifiedRange(DAddr addr, u64 size) {
+        gpu_modified_ranges.Subtract(addr, size);
+        ClearGpuModifiedPages(addr, size);
+    }
+
     Common::RangeSet<DAddr> uncommitted_gpu_modified_ranges;
-    Common::RangeSet<DAddr> gpu_modified_ranges;
+    GpuModifiedRanges<DAddr, Core::DEVICE_PAGESIZE> gpu_modified_ranges;
     GpuWriteHistory<> gpu_write_history;
+    /// Buffers compute dispatches wrote, finer than gpu_write_history
+    ComputeWriteHistory compute_writes;
+    bool binding_compute{};
+    AtomicPageBits<> gpu_modified_pages;
+    /// Page releases are queued while PopAsyncBuffers runs under the cache mutex
+    bool queue_count_releases = false;
 
     std::deque<Common::RangeSet<DAddr>> committed_gpu_modified_ranges;
 
@@ -669,13 +821,19 @@ private:
     std::deque<std::vector<Common::ReadbackCpuCopy>> pending_readback_cpu_copies;
     /// Ranges of each pending download that guest memory did not get newer data for since
     std::deque<Common::RangeSet<DAddr>> pending_download_ranges;
-    // Pages kept unreadable by the CPU until their asynchronous download is published.
+    // Pages kept unreadable by the CPU (or tracked for store ordering) until their
+    // asynchronous download is published.
     std::deque<boost::container::small_vector<std::pair<DAddr, u64>, 4>> pending_protected_ranges;
+    // Coalesced 4 KiB page runs whose read_cached_counts were incremented on commit.
+    std::deque<boost::container::small_vector<std::pair<DAddr, u64>, 4>> pending_read_cached_ranges;
+    std::atomic<u32> full_read_cached_batches{0};
     std::deque<bool> pending_unprotected_downloads;
     size_t unprotected_downloads = 0;
     bool pending_downloads_protected = true;
+    mutable std::mutex protected_downloads_mutex;
     Common::OverlapRangeSet<DAddr> protected_downloads;
     VideoCommon::AtomicPageBits<34, 12> protected_download_pages;
+    std::atomic<u64> protected_download_epoch{0};
     std::deque<std::pair<u64, u64>> incomplete_downloads;
     u64 incomplete_download_bytes = 0;
     /// GPU writes since their last download that the bitmap of written pages does not record
@@ -686,9 +844,8 @@ private:
 
     std::deque<Async_Buffer> async_buffers_death_ring;
 
-    size_t immediate_buffer_capacity = 0;
-    Common::ScratchBuffer<u8> immediate_buffer_alloc;
     Common::ScratchBuffer<u8> host_uint8_indices;
+    Common::ScratchBuffer<u8> host_quad_indices;
 
     struct LRUItemParams {
         using ObjectType = BufferId;
@@ -696,10 +853,23 @@ private:
     };
     Common::LeastRecentlyUsedCache<LRUItemParams> lru_cache;
     u64 frame_tick = 0;
+    bool guest_ram_imported = false;
+    /// Buffers created since the last TickFrame; ResolveOverlaps does not cut these
+    std::vector<BufferId> frame_created_buffers;
     u64 total_used_memory = 0;
     u64 minimum_memory = 0;
     u64 critical_memory = 0;
     BufferId inline_buffer_id;
+
+    struct FindMemo {
+        u64 page{~u64{0}};
+        u64 deletions{};
+        DAddr begin{};
+        DAddr end{};
+        BufferId buffer_id{};
+    };
+    std::array<FindMemo, 256> find_memos{};
+    u64 buffer_deletions = 0;
 
     std::array<BufferId, ((1ULL << 34) >> CACHING_PAGEBITS)> page_table;
     Common::ScratchBuffer<u8> tmp_buffer;

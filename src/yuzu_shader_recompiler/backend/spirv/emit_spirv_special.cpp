@@ -66,7 +66,7 @@ void AlphaTest(EmitContext& ctx) {
     if (!ctx.runtime_info.alpha_test_func) {
         return;
     }
-    const auto comparison{*ctx.runtime_info.alpha_test_func};
+    const CompareFunction comparison{*ctx.runtime_info.alpha_test_func};
     if (comparison == CompareFunction::Always) {
         return;
     }
@@ -131,6 +131,18 @@ void AlphaToCoverageDither(EmitContext& ctx) {
     ctx.OpKill();
     ctx.AddLabel(keep_label);
 }
+
+void CorrectUnorm8AlphaRounding(EmitContext& ctx) {
+    if (!ctx.defer_frag_alpha_rounding) {
+        return;
+    }
+    // Biasing zero alpha before the tests makes it negative, incorrectly passing
+    // NotEqual-zero. Only defer RT0 alpha; all other components retain scalar write-time
+    // correction. The flag requires stores_frag_alpha[0], so RGB-only shaders skip this.
+    const Id pointer{ctx.OpAccessChain(ctx.output_f32, ctx.frag_color[0], ctx.Const(3u))};
+    const Id alpha{ctx.OpLoad(ctx.F32[1], pointer)};
+    ctx.OpStore(pointer, ctx.OpFSub(ctx.F32[1], alpha, ctx.Const(1.0f / (255.0f * 512.0f))));
+}
 } // Anonymous namespace
 
 void EmitPrologue(EmitContext& ctx) {
@@ -155,13 +167,13 @@ void EmitPrologue(EmitContext& ctx) {
         const Id one{ctx.Const(1.0f)};
         const Id default_vector{ctx.ConstantComposite(ctx.F32[4], zero, zero, zero, one)};
         ctx.OpStore(ctx.output_position, default_vector);
-        for (const auto& info : ctx.output_generics) {
+        for (const std::array<GenericElementInfo, 4>& info : ctx.output_generics) {
             if (info[0].num_components == 0) {
                 continue;
             }
             u32 element{0};
             while (element < 4) {
-                const auto& element_info{info[element]};
+                const GenericElementInfo& element_info{info[element]};
                 const u32 num{element_info.num_components};
                 const Id value{DefaultVarying(ctx, num, element, zero, one, default_vector)};
                 ctx.OpStore(element_info.id, value);
@@ -185,6 +197,7 @@ void EmitEpilogue(EmitContext& ctx) {
     if (ctx.stage == Stage::Fragment) {
         AlphaTest(ctx);
         AlphaToCoverageDither(ctx);
+        CorrectUnorm8AlphaRounding(ctx);
     }
 }
 

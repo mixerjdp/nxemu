@@ -2,6 +2,7 @@
 #include "profile_image_writer.h"
 #include "core/core_timing.h"
 #include "core/cpu_manager.h"
+#include "core/device_memory.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/service/acc/profile_manager.h"
 #include "core/hle/service/am/applet_manager.h"
@@ -10,19 +11,18 @@
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/hle/service/filesystem/fsp/fs_i_file.h"
 #include "core/frame_step.h"
+#include "core/memory/cheat_text_parser.h"
 #include "core/perf_stats.h"
 #include "os_settings.h"
 #include "os_settings_identifiers.h"
+#include "yuzu_audio_core/output_status.h"
 #include "yuzu_audio_core/sink/sink_details.h"
 #include "yuzu_common/fs/path_util.h"
+#include "yuzu_common/hex_util.h"
 #include "yuzu_common/settings.h"
 #include "yuzu_common/string_util.h"
-#include "yuzu_hid_core/frontend/emulated_controller.h"
-#include "yuzu_hid_core/hid_core.h"
-#include "yuzu_input_common/drivers/android.h"
-#include "yuzu_input_common/drivers/keyboard.h"
-#include "yuzu_input_common/drivers/virtual_gamepad.h"
-#include "yuzu_input_common/main.h"
+#include "hid_core/frontend/emulated_controller.h"
+#include "hid_core/hid_core.h"
 #ifdef ANDROID
 #include <jni.h>
 #endif
@@ -34,76 +34,6 @@
 namespace
 {
     constexpr char ACC_SAVE_AVATORS_BASE_PATH[] = "system/save/8000000000000010/su/avators";
-
-    class IButtonMappingListImpl : public IButtonMappingList
-    {
-    public:
-        explicit IButtonMappingListImpl(const std::unordered_map<NativeAnalogValues, Common::ParamPackage>& mappings)
-        {
-            m_indices.reserve(mappings.size());
-            m_params.reserve(mappings.size());
-
-            for (const auto& [index, param] : mappings)
-            {
-                m_indices.push_back(static_cast<uint32_t>(index));
-                m_params.emplace_back(new IParamPackageImpl(param));
-            }
-        }
-        explicit IButtonMappingListImpl(const std::unordered_map<NativeButtonValues, Common::ParamPackage>& mappings)
-        {
-            m_indices.reserve(mappings.size());
-            m_params.reserve(mappings.size());
-
-            for (const auto& [index, param] : mappings)
-            {
-                m_indices.push_back(static_cast<uint32_t>(index));
-                m_params.emplace_back(new IParamPackageImpl(param));
-            }
-        }
-        explicit IButtonMappingListImpl(const std::unordered_map<NativeMotionValues, Common::ParamPackage>& mappings)
-        {
-            m_indices.reserve(mappings.size());
-            m_params.reserve(mappings.size());
-
-            for (const auto& [index, param] : mappings)
-            {
-                m_indices.push_back(static_cast<uint32_t>(index));
-                m_params.emplace_back(new IParamPackageImpl(param));
-            }
-        }
-
-        ~IButtonMappingListImpl()
-        {
-            for (IParamPackageImpl* item : m_params)
-            {
-                item->Release();
-            }
-        }
-
-        uint32_t GetCount() const override
-        {
-            return static_cast<uint32_t>(m_indices.size());
-        }
-
-        uint32_t GetIndex(uint32_t position) const override
-        {
-            return m_indices[position];
-        }
-
-        IParamPackage& GetParamPackage(uint32_t position) const override
-        {
-            return *m_params[position];
-        }
-
-        void Release() override
-        {
-            delete this;
-        }
-
-    private:
-        std::vector<uint32_t> m_indices;
-        std::vector<IParamPackageImpl*> m_params;
-    };
 
     bool FillHostProfileInfo(const Service::Account::ProfileManager & manager, std::size_t index, HostProfileInfo * out_profile)
     {
@@ -282,15 +212,17 @@ void OSManager::NotifyApplicationBackgroundedBeforeShutdown()
 
 bool OSManager::Initialize(void)
 {
+    // The operating system reads the controllers through the input interface, it has to be the version it was built against
+    const uint16_t inputVersion = m_modules.Input().Version();
+    if (inputVersion != MODULE_INPUT_SPECS_VERSION)
+    {
+        LOG_ERROR(Core, "Input module version 0x{:04X} is not supported, expected 0x{:04X}", inputVersion, MODULE_INPUT_SPECS_VERSION);
+        return false;
+    }
     g_settings->RegisterCallback(NXOsSetting::GameDockedMode, DockedModeChanged, this);
     m_coreSystem.Initialize();
+    m_coreSystem.HIDCore().ApplyPlayerSettings();
     return true;
-}
-
-void OSManager::InitializeInput(void)
-{
-    m_coreSystem.InitializeInput();
-    m_coreSystem.HIDCore().ReloadInputDevices();
 }
 
 void OSManager::ShutDown()
@@ -322,9 +254,10 @@ void OSManager::ShutdownMainProcess()
 
 bool OSManager::SetupCurrentProcess(uint64_t codeSize, const IProgramMetadata & metaData, uint64_t aslr_space_start, uint64_t & baseAddress, uint64_t & processID, bool is_hbl)
 {
-    m_coreSystem.FrameStep().Reset();
     if (m_applicationProcess == nullptr)
     {
+        // Not for an applet: the application keeps running under it and reading its patch pages
+        m_coreSystem.FrameStep().Reset();
         return CreateApplicationProcess(codeSize, metaData, aslr_space_start, baseAddress, processID, is_hbl);
     }
     Kernel::KProcess * const current = m_coreSystem.CurrentProcess();
@@ -400,7 +333,87 @@ void OSManager::StartApplicationProcess(int32_t priority, int64_t stackSize, uin
 {
     m_coreSystem.AddGlueRegistrationForProcess(*m_applicationProcess, version, baseGameStorageId, updateStorageId, nacpData, nacpDataLen);
     m_applicationProcess->Run(priority, stackSize);
+    m_coreSystem.StartCheats();
     m_coreSystem.GetAppletManager().NotifyAppletStarted(m_applicationProcess->GetProcessId());
+}
+
+bool OSManager::LoadCheats(uint64_t process_id, const uint8_t build_id[32],
+                           uint64_t main_address, uint64_t main_size,
+                           const CheatFileText * files, uint32_t count, bool reload)
+{
+    std::vector<Core::Memory::CheatEntry> cheats;
+    size_t opcode_count = 0;
+    for (size_t i = 0; i < count; ++i)
+    {
+        const CheatFileText & file = files[i];
+        std::vector<Core::Memory::CheatEntry> entries = Core::Memory::ParseCheatText({file.text, file.size});
+        if (entries.empty())
+        {
+            LOG_WARNING(CheatEngine, "Ignoring malformed cheat file {}", file.name);
+            if (reload)
+            {
+                return false;
+            }
+            continue;
+        }
+        size_t file_opcodes = 0;
+        for (const Core::Memory::CheatEntry & entry : entries)
+        {
+            file_opcodes += entry.definition.opcodes.size();
+        }
+        if (entries.size() > Core::Memory::MaxCheatEntries - cheats.size() ||
+            file_opcodes > Core::Memory::MaxCheatProgramOpcodes - opcode_count)
+        {
+            LOG_WARNING(CheatEngine, "Ignoring cheat file {}: combined program is too large", file.name);
+            if (reload)
+            {
+                return false;
+            }
+            continue;
+        }
+        opcode_count += file_opcodes;
+        std::vector<std::string_view> disabled;
+        for (std::string_view names = file.disabled != nullptr ? file.disabled : ""; !names.empty();)
+        {
+            const size_t end = std::min(names.find('\n'), names.size());
+            if (end != 0)
+            {
+                disabled.push_back(names.substr(0, end));
+            }
+            names.remove_prefix(std::min(end + 1, names.size()));
+        }
+        for (Core::Memory::CheatEntry & entry : entries)
+        {
+            if (entry.definition.opcodes.empty())
+            {
+                continue;
+            }
+            // Master codes set up the other cheats and always run, as in Atmosphere.
+            entry.enabled = entry.is_master ||
+                std::find(disabled.begin(), disabled.end(), entry.definition.readable_name) == disabled.end();
+            entry.source = file.source != nullptr ? file.source : "";
+            entry.cheat_id = static_cast<u32>(cheats.size());
+            cheats.push_back(std::move(entry));
+        }
+    }
+    Core::System::CurrentBuildProcessID id{};
+    std::copy_n(build_id, id.size(), id.begin());
+    if (!cheats.empty() || reload)
+    {
+        LOG_INFO(CheatEngine, "Submitting {} cheat entries for main NSO build {}",
+                 cheats.size(), Common::HexToString(std::span{id}.first<8>()));
+    }
+    return m_coreSystem.RegisterCheatList(process_id, std::move(cheats), id, main_address, main_size);
+}
+
+void OSManager::VisitCheats(CheatEntryVisitor visitor, void * context)
+{
+    m_coreSystem.VisitCheats(visitor, context);
+}
+
+bool OSManager::SetCheatEnabled(uint32_t id, bool enabled)
+{
+    return m_coreSystem.SetCheatEnabled(id, enabled);
 }
 
 bool OSManager::LoadModule(const IModuleInfo & module, uint64_t baseAddress)
@@ -417,30 +430,6 @@ bool OSManager::LoadModule(const IModuleInfo & module, uint64_t baseAddress)
 IDeviceMemory & OSManager::DeviceMemory(void)
 {
     return m_coreSystem.DeviceMemory();
-}
-
-void OSManager::KeyboardKeyPress(int modifier, int keyIndex, int keyCode)
-{
-    std::shared_ptr<InputCommon::InputSubsystem> & input_subsystem = m_coreSystem.InputSubsystem();
-    input_subsystem->GetKeyboard()->SetKeyboardModifiers(modifier);
-    input_subsystem->GetKeyboard()->PressKeyboardKey(keyIndex);
-    if (keyCode != 0)
-    {
-        input_subsystem->GetKeyboard()->PressKey(keyCode);
-    }
-    input_subsystem->PumpEvents();
-}
-
-void OSManager::KeyboardKeyRelease(int modifier, int keyIndex, int keyCode)
-{
-    std::shared_ptr<InputCommon::InputSubsystem> & input_subsystem = m_coreSystem.InputSubsystem();
-    input_subsystem->GetKeyboard()->SetKeyboardModifiers(modifier);
-    input_subsystem->GetKeyboard()->ReleaseKeyboardKey(keyIndex);
-    if (keyCode != 0)
-    {
-        input_subsystem->GetKeyboard()->ReleaseKey(keyCode);
-    }
-    input_subsystem->PumpEvents();
 }
 
 void OSManager::GatherGPUDirtyMemory(ICacheInvalidator * invalidator)
@@ -496,14 +485,15 @@ void OSManager::AudioGetDeviceListForSink(uint32_t sinkId, bool capture, DeviceE
     }
 }
 
+AudioOutputStatus OSManager::AudioGetOutputStatus() const
+{
+    const AudioCore::OutputStatus status = AudioCore::PublishedOutputStatus();
+    return {status.output_channels, status.host_channels, status.source_channels, status.surround_allowed};
+}
+
 void OSManager::RegisterHostThread()
 {
     m_coreSystem.RegisterHostThread();
-}
-
-IParamPackageList * OSManager::GetInputDevices() const
-{
-    return new IParamPackageListImpl(m_coreSystem.InputSubsystem()->GetInputDevices());
 }
 
 IEmulatedController & OSManager::GetEmulatedController(NpadIdType index)
@@ -511,112 +501,9 @@ IEmulatedController & OSManager::GetEmulatedController(NpadIdType index)
     return *m_coreSystem.HIDCore().GetEmulatedController(index);
 }
 
-void OSManager::AndroidRegisterController(void * j_input_device)
-{
-#ifdef ANDROID
-    if (j_input_device == nullptr)
-    {
-        return;
-    }
-    InputCommon::Android * android = m_coreSystem.InputSubsystem()->GetAndroid();
-    if (android != nullptr)
-    {
-        android->RegisterController((jobject)j_input_device);
-    }
-#else
-    (void)j_input_device;
-#endif
-}
-
-void OSManager::SetButtonState(const char * guid, int32_t port, int32_t button_id, bool pressed)
-{
-#ifdef ANDROID
-    InputCommon::Android * android = m_coreSystem.InputSubsystem()->GetAndroid();
-    if (android != nullptr && guid != nullptr)
-    {
-        android->SetButtonState(guid, static_cast<size_t>(port), button_id, pressed);
-    }
-#else
-    (void)guid;
-    (void)port;
-    (void)button_id;
-    (void)pressed;
-#endif
-}
-
-void OSManager::SetAxisPosition(const char * guid, int32_t port, int32_t axis_id, float value)
-{
-#ifdef ANDROID
-    InputCommon::Android * android = m_coreSystem.InputSubsystem()->GetAndroid();
-    if (android != nullptr && guid != nullptr)
-    {
-        android->SetAxisPosition(guid, static_cast<size_t>(port), axis_id, value);
-    }
-#else
-    (void)guid;
-    (void)port;
-    (void)axis_id;
-    (void)value;
-#endif
-}
-
-ButtonNames OSManager::GetButtonName(const IParamPackage& param) const
-{
-    std::shared_ptr<InputCommon::InputSubsystem> & input_subsystem = m_coreSystem.InputSubsystem();
-    return input_subsystem->GetButtonName(param);
-}
-
-bool OSManager::IsController(const IParamPackage & params) const
-{
-    std::shared_ptr<InputCommon::InputSubsystem>& input_subsystem = m_coreSystem.InputSubsystem();
-    return input_subsystem->IsController(params);
-}
-
 NpadStyleSet OSManager::GetSupportedStyleTag() const
 {
     return m_coreSystem.HIDCore().GetSupportedStyleTag().raw;
-}
-
-IButtonMappingList * OSManager::GetButtonMappingForDevice(const IParamPackage & param) const
-{
-    std::shared_ptr<InputCommon::InputSubsystem> & input_subsystem = m_coreSystem.InputSubsystem();
-    return new IButtonMappingListImpl(input_subsystem->GetButtonMappingForDevice(param));
-}
-
-IButtonMappingList * OSManager::GetAnalogMappingForDevice(const IParamPackage & param) const
-{
-    std::shared_ptr<InputCommon::InputSubsystem> & input_subsystem = m_coreSystem.InputSubsystem();
-    return new IButtonMappingListImpl(input_subsystem->GetAnalogMappingForDevice(param));
-}
-
-IButtonMappingList * OSManager::GetMotionMappingForDevice(const IParamPackage & param) const
-{
-    std::shared_ptr<InputCommon::InputSubsystem>& input_subsystem = m_coreSystem.InputSubsystem();
-    return new IButtonMappingListImpl(input_subsystem->GetMotionMappingForDevice(param));
-}
-
-void OSManager::BeginMapping(PollingInputType type)
-{
-    std::shared_ptr<InputCommon::InputSubsystem> & input_subsystem = m_coreSystem.InputSubsystem();
-    input_subsystem->BeginMapping(type);
-}
-
-void OSManager::StopMapping()
-{
-    std::shared_ptr<InputCommon::InputSubsystem> & input_subsystem = m_coreSystem.InputSubsystem();
-    input_subsystem->StopMapping();
-}
-
-IParamPackage * OSManager::GetNextInput() const
-{
-    std::shared_ptr<InputCommon::InputSubsystem> & input_subsystem = m_coreSystem.InputSubsystem();
-    return new IParamPackageImpl(input_subsystem->GetNextInput());
-}
-
-void OSManager::PumpInputEvents() const
-{
-    std::shared_ptr<InputCommon::InputSubsystem>& input_subsystem = m_coreSystem.InputSubsystem();
-    input_subsystem->PumpEvents();
 }
 
 PerfStatsResults OSManager::GetAndResetPerfStats()
@@ -624,9 +511,19 @@ PerfStatsResults OSManager::GetAndResetPerfStats()
     return m_coreSystem.GetAndResetPerfStats();
 }
 
+uint64_t OSManager::DuplicateResidentMemory()
+{
+    return m_coreSystem.DeviceMemory().DuplicateResidentBytes();
+}
+
 void OSManager::MeasureGameFrames(bool measure)
 {
     m_coreSystem.GetPerfStats().MeasureGameFrames(measure);
+}
+
+uint32_t OSManager::GameFrameTimes(float * times, uint32_t maxCount)
+{
+    return m_coreSystem.GetPerfStats().GameFrameTimes(times, maxCount);
 }
 
 void OSManager::SetEmulationPaused(bool paused)
@@ -636,6 +533,10 @@ void OSManager::SetEmulationPaused(bool paused)
         return;
     }
     m_emuThread->SetRunning(!paused);
+    if (m_coreSystem.IsPoweredOn())
+    {
+        m_coreSystem.GetPerfStats().RestartGameFrames();
+    }
 }
 
 bool OSManager::IsEmulationPaused() const
@@ -660,26 +561,6 @@ void OSManager::SetFrontendApplets(ICabinetApplet * cabinet, IControllerApplet *
     applets.software_keyboard = software_keyboard;
     applets.web_browser = web_browser;
     m_coreSystem.SetFrontendAppletSet(std::move(applets));
-}
-
-void OSManager::SetPlayerButtonState(uint32_t player_index, uint32_t button_ordinal, bool pressed)
-{
-    InputCommon::VirtualGamepad* const virtual_gamepad = m_coreSystem.InputSubsystem()->GetVirtualGamepad();
-    if (virtual_gamepad == nullptr)
-    {
-        return;
-    }
-    virtual_gamepad->SetButtonState(player_index, static_cast<int>(button_ordinal), pressed);
-}
-
-void OSManager::SetPlayerAnalogState(uint32_t player_index, uint32_t stick_index, float x, float y)
-{
-    InputCommon::VirtualGamepad* const virtual_gamepad = m_coreSystem.InputSubsystem()->GetVirtualGamepad();
-    if (virtual_gamepad == nullptr)
-    {
-        return;
-    }
-    virtual_gamepad->SetStickPosition(player_index, static_cast<int>(stick_index), x, y);
 }
 
 uint32_t OSManager::GetProfileCount() const

@@ -44,6 +44,7 @@
     <ClInclude Include="play_time.h" />
     <ClInclude Include="logging.h" />
     <ClInclude Include="modules\cpu_module.h" />
+    <ClInclude Include="modules\input_module.h" />
     <ClInclude Include="modules\loader_module.h" />
     <ClInclude Include="modules\module_base.h" />
     <ClInclude Include="modules\module_list.h" />
@@ -53,10 +54,15 @@
     <ClInclude Include="modules\system_modules.h" />
     <ClInclude Include="modules\video_module.h" />
     <ClInclude Include="notification.h" />
+    <ClInclude Include="settings\accuracy_settings.h" />
     <ClInclude Include="settings\core_settings.h" />
+    <ClInclude Include="settings\gpu_accuracy.h" />
     <ClInclude Include="settings\identifiers.h" />
     <ClInclude Include="settings\module_setting_table.h" />
     <ClInclude Include="settings\settings.h" />
+    <ClInclude Include="video\fsr_sharpness.h" />
+    <ClInclude Include="video\presentation_profile.h" />
+    <ClInclude Include="video\sharpening_strength.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="app_init.cpp" />
@@ -65,6 +71,7 @@
     <ClCompile Include="play_time.cpp" />
     <ClCompile Include="logging.cpp" />
     <ClCompile Include="modules\cpu_module.cpp" />
+    <ClCompile Include="modules\input_module.cpp" />
     <ClCompile Include="modules\loader_module.cpp" />
     <ClCompile Include="modules\module_base.cpp" />
     <ClCompile Include="modules\module_list.cpp" />
@@ -74,6 +81,7 @@
     <ClCompile Include="modules\system_modules.cpp" />
     <ClCompile Include="modules\video_module.cpp" />
     <ClCompile Include="notification.cpp" />
+    <ClCompile Include="settings\accuracy_settings.cpp" />
     <ClCompile Include="settings\core_settings.cpp" />
     <ClCompile Include="settings\settings.cpp" />
   </ItemGroup>

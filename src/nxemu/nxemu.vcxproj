@@ -38,6 +38,7 @@
     </PreBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="cli_options.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="settings\ui_settings.cpp" />
     <ClCompile Include="startup_checks.cpp" />
@@ -56,6 +57,10 @@
     <ClCompile Include="ui\views\main_window.cpp" />
     <ClCompile Include="ui\views\menu_bar.cpp" />
     <ClCompile Include="ui\views\message_dialog.cpp" />
+    <ClCompile Include="ui\views\applet_input.cpp" />
+    <ClCompile Include="ui\views\mii_editor.cpp" />
+    <ClCompile Include="ui\views\applet_message.cpp" />
+    <ClCompile Include="ui\views\software_keyboard.cpp" />
     <ClCompile Include="ui\views\performance_overlay.cpp" />
     <ClCompile Include="ui\views\popup_menu.cpp" />
     <ClCompile Include="ui\views\rml_events.cpp" />
@@ -65,6 +70,7 @@
     <ClCompile Include="ui\views\controller_picture.cpp" />
     <ClCompile Include="ui\views\directories_dialog.cpp" />
     <ClCompile Include="ui\views\firmware_dialog.cpp" />
+    <ClCompile Include="ui\views\shader_import_dialog.cpp" />
     <ClCompile Include="ui\views\shader_profile_dialog.cpp" />
     <ClCompile Include="ui\views\hotkeys.cpp" />
     <ClCompile Include="ui\views\loading_screen.cpp" />
@@ -72,6 +78,7 @@
     <ClCompile Include="ui\views\shortcut.cpp" />
     <ClCompile Include="ui\views\tooltip.cpp" />
     <ClCompile Include="ui\host\discord_presence.cpp" />
+    <ClCompile Include="ui\host\machine_usage.cpp" />
     <ClCompile Include="ui\host\process_usage.cpp" />
     <ClCompile Include="ui\host\sdl_input.cpp" />
     <ClCompile Include="ui\input\input_params.cpp" />
@@ -87,6 +94,9 @@
     <ClCompile Include="ui\i18n\translation.cpp" />
     <ClCompile Include="ui\host\system_fonts.cpp" />
     <ClCompile Include="ui\host\shell.cpp" />
+    <ClCompile Include="ui\host\system_browser.cpp" />
+    <ClCompile Include="ui\library\game_directory_notifications.cpp" />
+    <ClCompile Include="ui\library\game_directory_watcher.cpp" />
     <ClCompile Include="ui\library\game_library.cpp" />
     <ClCompile Include="ui\library\play_time.cpp" />
     <ClCompile Include="ui\library\firmware_installer.cpp" />
@@ -104,6 +114,7 @@
     <ClInclude Include="settings\ui_identifiers.h" />
     <ClInclude Include="settings\ui_settings.h" />
     <ClInclude Include="settings\ui_settings_identifiers.h" />
+    <ClInclude Include="cli_options.h" />
     <ClInclude Include="startup_checks.h" />
     <ClInclude Include="ui\emulation\emulator_session.h" />
     <ClInclude Include="ui\host\ui_notification.h" />
@@ -115,6 +126,10 @@
     <ClInclude Include="ui\views\main_window.h" />
     <ClInclude Include="ui\views\menu_bar.h" />
     <ClInclude Include="ui\views\message_dialog.h" />
+    <ClInclude Include="ui\views\applet_input.h" />
+    <ClInclude Include="ui\views\mii_editor.h" />
+    <ClInclude Include="ui\views\applet_message.h" />
+    <ClInclude Include="ui\views\software_keyboard.h" />
     <ClInclude Include="ui\views\performance_overlay.h" />
     <ClInclude Include="ui\views\popup_menu.h" />
     <ClInclude Include="ui\views\rml_events.h" />
@@ -124,13 +139,16 @@
     <ClInclude Include="ui\views\controller_picture.h" />
     <ClInclude Include="ui\views\directories_dialog.h" />
     <ClInclude Include="ui\views\firmware_dialog.h" />
+    <ClInclude Include="ui\views\shader_import_dialog.h" />
     <ClInclude Include="ui\views\shader_profile_dialog.h" />
     <ClInclude Include="ui\views\hotkeys.h" />
     <ClInclude Include="ui\views\loading_screen.h" />
+    <ClInclude Include="ui\views\load_stage.h" />
     <ClInclude Include="ui\views\profiles_dialog.h" />
     <ClInclude Include="ui\views\shortcut.h" />
     <ClInclude Include="ui\views\tooltip.h" />
     <ClInclude Include="ui\host\discord_presence.h" />
+    <ClInclude Include="ui\host\machine_usage.h" />
     <ClInclude Include="ui\host\process_usage.h" />
     <ClInclude Include="ui\host\sdl_input.h" />
     <ClInclude Include="ui\input\input_params.h" />
@@ -149,7 +167,10 @@
     <ClInclude Include="ui\i18n\translation.h" />
     <ClInclude Include="ui\host\system_fonts.h" />
     <ClInclude Include="ui\host\shell.h" />
+    <ClInclude Include="ui\host\system_browser.h" />
     <ClInclude Include="ui\platform\native_window.h" />
+    <ClInclude Include="ui\library\game_directory_notifications.h" />
+    <ClInclude Include="ui\library\game_directory_watcher.h" />
     <ClInclude Include="ui\library\game_library.h" />
     <ClInclude Include="ui\library\play_time.h" />
     <ClInclude Include="ui\library\firmware_installer.h" />
@@ -162,7 +183,6 @@
     <ClInclude Include="ui\host\system_language.h" />
     <ClInclude Include="ui\host\ui_pack.h" />
     <ClInclude Include="ui\library\interface_language.h" />
-    <ClInclude Include="user_interface\resource.h" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\external\freetype.vcxproj">
@@ -247,11 +267,15 @@
     </CustomBuild>
   </ItemGroup>
   <ItemGroup>
-    <ResourceCompile Include="user_interface\nxemu.rc" />
+    <ResourceCompile Include="windows\nxemu.rc">
+      <AdditionalIncludeDirectories>$(ProjectDir)..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
   </ItemGroup>
   <ItemGroup>
-    <Image Include="icons\nxemu.ico" />
-    <Image Include="user_interface\icons\nxemu.ico" />
+    <Image Include="windows\icons\nxemu.ico" />
+  </ItemGroup>
+  <ItemGroup>
+    <Manifest Include="windows\nxemu.manifest" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

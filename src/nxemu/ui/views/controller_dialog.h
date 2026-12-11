@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 #include <array>
 #include <functional>
+#include <nxemu-module-spec/input.h>
 #include <nxemu-module-spec/operating_system.h>
 #include <nxemu/ui/input/input_params.h>
 #include <vector>
@@ -24,6 +25,8 @@ public:
     void HandleKey(const SDL_KeyboardEvent & event);
     bool Listening() const { return m_listenSlot >= 0; }
     void Abandon();
+    // Called when the dialog closes after the mappings may have changed, saved or put back.
+    void SetMappingChanged(std::function<void()> mappingChanged) { m_mappingChanged = std::move(mappingChanged); }
 
 private:
     static constexpr int kPlayers = 8;
@@ -34,7 +37,9 @@ private:
     void OnCloseRequested() override;
 
     IOperatingSystem & Os() const;
+    IInputConfig & Config() const;
     IEmulatedController & Pad(int player) const;
+    IInputMapping & Mapping(int player) const;
     NpadStyleIndex Type(int player) const;
     void SetType(int player, NpadStyleIndex type);
     void SetConnected(int player, bool connected);
@@ -99,4 +104,5 @@ private:
     uint64_t m_listenUntil = 0;
     std::string m_listenIgnore;
     int m_shownSeconds = -1;
+    std::function<void()> m_mappingChanged;
 };

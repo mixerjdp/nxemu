@@ -14,6 +14,7 @@
 #include "yuzu_common/bit_cast.h"
 #include "yuzu_common/bit_util.h"
 #include "yuzu_common/settings.h"
+#include "yuzu_common/virtual_buffer.h"
 #include "video_settings.h"
 
 #include "yuzu_video_core/renderer_vulkan/vk_texture_cache.h"
@@ -24,6 +25,7 @@
 #include "yuzu_video_core/renderer_vulkan/blit_image.h"
 #include "yuzu_video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "yuzu_video_core/renderer_vulkan/vk_compute_pass.h"
+#include "yuzu_video_core/renderer_vulkan/vk_depth_stencil_download.h"
 #include "yuzu_video_core/renderer_vulkan/vk_render_pass_cache.h"
 #include "yuzu_video_core/renderer_vulkan/vk_scheduler.h"
 #include "yuzu_video_core/renderer_vulkan/vk_staging_buffer_pool.h"
@@ -133,7 +135,7 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
 }
 
 [[nodiscard]] VkImageCreateInfo MakeImageCreateInfo(const Device& device, const ImageInfo& info) {
-    const auto format_info =
+    const MaxwellToVK::FormatInfo format_info =
         MaxwellToVK::SurfaceFormat(device, FormatType::Optimal, false, info.format);
     VkImageCreateFlags flags{};
     if (info.type == ImageType::e2D && info.resources.layers >= 6 &&
@@ -756,11 +758,29 @@ struct RangedBarrierRange {
     return VK_FORMAT_R32_UINT;
 }
 
+[[nodiscard]] u32 BytesPerTexel(Shader::ImageFormat format) {
+    switch (format) {
+    case Shader::ImageFormat::R8_SINT:
+    case Shader::ImageFormat::R8_UINT:
+        return 1;
+    case Shader::ImageFormat::R16_UINT:
+    case Shader::ImageFormat::R16_SINT:
+        return 2;
+    case Shader::ImageFormat::R32G32_UINT:
+        return 8;
+    case Shader::ImageFormat::R32G32B32A32_UINT:
+        return 16;
+    default:
+        return 4;
+    }
+}
+
 void BlitScale(Scheduler& scheduler, VkImage src_image, VkImage dst_image, const ImageInfo& info,
                VkImageAspectFlags aspect_mask, const Settings::ResolutionScalingInfo& resolution,
                bool up_scaling = true) {
     const bool is_2d = info.type == ImageType::e2D;
-    const auto resources = info.resources;
+    const VideoCommon::SubresourceExtent resources = info.resources;
+    const s32 num_levels = VideoCommon::ScaledImageInfo(info, resolution).resources.levels;
     const VkExtent2D extent{
         .width = info.size.width,
         .height = info.size.height,
@@ -771,8 +791,8 @@ void BlitScale(Scheduler& scheduler, VkImage src_image, VkImage dst_image, const
     const VkFilter vk_filter = is_bilinear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
 
     scheduler.RequestOutsideRenderPassOperationContext();
-    scheduler.Record([dst_image, src_image, extent, resources, aspect_mask, resolution, is_2d,
-                      vk_filter, up_scaling](vk::CommandBuffer cmdbuf) {
+    scheduler.Record([dst_image, src_image, extent, resources, num_levels, aspect_mask, resolution,
+                      is_2d, vk_filter, up_scaling](vk::CommandBuffer cmdbuf) {
         const VkOffset2D src_size{
             .x = static_cast<s32>(up_scaling ? extent.width : resolution.ScaleUp(extent.width)),
             .y = static_cast<s32>(is_2d && up_scaling ? extent.height
@@ -784,8 +804,8 @@ void BlitScale(Scheduler& scheduler, VkImage src_image, VkImage dst_image, const
                                                       : extent.height),
         };
         boost::container::small_vector<VkImageBlit, 4> regions;
-        regions.reserve(resources.levels);
-        for (s32 level = 0; level < resources.levels; level++) {
+        regions.reserve(num_levels);
+        for (s32 level = 0; level < num_levels; level++) {
             regions.push_back({
                 .srcSubresource{
                     .aspectMask = aspect_mask,
@@ -828,7 +848,7 @@ void BlitScale(Scheduler& scheduler, VkImage src_image, VkImage dst_image, const
         const VkImageSubresourceRange subresource_range{
             .aspectMask = aspect_mask,
             .baseMipLevel = 0,
-            .levelCount = VK_REMAINING_MIP_LEVELS,
+            .levelCount = static_cast<u32>(num_levels),
             .baseArrayLayer = 0,
             .layerCount = VK_REMAINING_ARRAY_LAYERS,
         };
@@ -921,6 +941,46 @@ void BlitScale(Scheduler& scheduler, VkImage src_image, VkImage dst_image, const
     }
 }
 
+void RecordInitialLayout(Scheduler& scheduler, VkImage image, VkImageAspectFlags aspect_mask) {
+    const VkImageMemoryBarrier barrier{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .pNext = nullptr,
+        .srcAccessMask = VK_ACCESS_NONE,
+        .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = image,
+        .subresourceRange{
+            .aspectMask = aspect_mask,
+            .baseMipLevel = 0,
+            .levelCount = VK_REMAINING_MIP_LEVELS,
+            .baseArrayLayer = 0,
+            .layerCount = VK_REMAINING_ARRAY_LAYERS,
+        },
+    };
+    scheduler.RequestOutsideRenderPassOperationContext();
+    scheduler.Record([barrier](vk::CommandBuffer cmdbuf) {
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                               VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, barrier);
+    });
+}
+
+bool ValidSubresource(const VideoCommon::SubresourceLayers& sub, const ImageInfo& info) {
+    return sub.base_level >= 0 && sub.base_level < info.resources.levels &&
+           sub.base_level < 32 && sub.base_layer >= 0 &&
+           sub.base_layer < info.resources.layers && sub.num_layers > 0;
+}
+
+Region2D LevelRegion(VideoCommon::Extent2D size, s32 level) {
+    return Region2D{
+        .start = {0, 0},
+        .end = {static_cast<s32>(std::max(1U, size.width >> level)),
+                static_cast<s32>(std::max(1U, size.height >> level))},
+    };
+}
+
 } // Anonymous namespace
 
 TextureCacheRuntime::TextureCacheRuntime(const Device& device_, Scheduler& scheduler_,
@@ -933,12 +993,14 @@ TextureCacheRuntime::TextureCacheRuntime(const Device& device_, Scheduler& sched
     : device{device_}, scheduler{scheduler_}, memory_allocator{memory_allocator_},
       staging_buffer_pool{staging_buffer_pool_}, blit_image_helper{blit_image_helper_},
       render_pass_cache{render_pass_cache_}, resolution{videoSettings.resolution_info} {
-    if (videoSettings.accelerate_astc == AstcDecodeMode::Gpu) {
+    if (videoSettings.accelerate_astc == AstcDecodeMode::Gpu && !device.IsOptimalAstcSupported()) {
         astc_decoder_pass.emplace(device, scheduler, descriptor_pool, staging_buffer_pool,
                                   compute_pass_descriptor_queue, memory_allocator);
     }
     bl2d_buffer_unswizzle_pass.emplace(device, scheduler, descriptor_pool,
                                        staging_buffer_pool, compute_pass_descriptor_queue);
+    depth_stencil_pack_pass.emplace(device, scheduler, descriptor_pool,
+                                    compute_pass_descriptor_queue);
     if (device.IsStorageImageMultisampleSupported()) {
         msaa_copy_pass = std::make_unique<MSAACopyPass>(
             device, scheduler, descriptor_pool, staging_buffer_pool, compute_pass_descriptor_queue);
@@ -947,15 +1009,15 @@ TextureCacheRuntime::TextureCacheRuntime(const Device& device_, Scheduler& sched
         return;
     }
     for (size_t index_a = 0; index_a < VideoCore::Surface::MaxPixelFormat; index_a++) {
-        const auto image_format = static_cast<PixelFormat>(index_a);
+        const VideoCore::Surface::PixelFormat image_format = static_cast<PixelFormat>(index_a);
         if (IsPixelFormatASTC(image_format) && !device.IsOptimalAstcSupported() &&
             videoSettings.astc_recompression == AstcRecompression::Uncompressed) {
             view_formats[index_a].push_back(VK_FORMAT_R8G8B8A8_UNORM);
         }
         for (size_t index_b = 0; index_b < VideoCore::Surface::MaxPixelFormat; index_b++) {
-            const auto view_format = static_cast<PixelFormat>(index_b);
+            const VideoCore::Surface::PixelFormat view_format = static_cast<PixelFormat>(index_b);
             if (VideoCore::Surface::IsViewCompatible(image_format, view_format, false, true)) {
-                const auto view_info =
+                const MaxwellToVK::FormatInfo view_info =
                     MaxwellToVK::SurfaceFormat(device, FormatType::Optimal, true, view_format);
                 view_formats[index_a].push_back(view_info.format);
             }
@@ -1009,11 +1071,13 @@ bool TextureCacheRuntime::ShouldReinterpret(Image& dst, Image& src) {
 }
 
 VkBuffer TextureCacheRuntime::GetTemporaryBuffer(size_t needed_size) {
-    const auto level = (8 * sizeof(size_t)) - std::countl_zero(needed_size - 1ULL);
+    const size_t level = (8 * sizeof(size_t)) - std::countl_zero(needed_size - 1ULL);
+    buffer_ticks[level] = scheduler.CurrentTick();
+    buffer_frames[level] = frame_counter;
     if (buffers[level]) {
         return *buffers[level];
     }
-    const auto new_size = Common::NextPow2(needed_size);
+    const size_t new_size = Common::NextPow2(needed_size);
     static constexpr VkBufferUsageFlags flags =
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
         VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT;
@@ -1039,6 +1103,25 @@ u64 TextureCacheRuntime::AttachmentBarrierTick() const noexcept {
     return scheduler.RenderPassEndTick();
 }
 
+bool TextureCacheRuntime::NeedsAliasCopyThroughBuffer() const noexcept {
+    return device.GetDriverID() == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
+}
+
+bool TextureCacheRuntime::CopyImageThroughBuffer(Image& dst, Image& src,
+                                                 std::span<const VideoCommon::ImageCopy> copies) {
+    if (dst.info.num_samples != 1 || src.info.num_samples != 1 ||
+        dst.AspectMask() != VK_IMAGE_ASPECT_COLOR_BIT ||
+        src.AspectMask() != VK_IMAGE_ASPECT_COLOR_BIT ||
+        DefaultBlockWidth(src.info.format) != 1 || DefaultBlockHeight(src.info.format) != 1 ||
+        DefaultBlockWidth(dst.info.format) != 1 || DefaultBlockHeight(dst.info.format) != 1 ||
+        BytesPerBlock(dst.info.format) != BytesPerBlock(src.info.format)) {
+        return false;
+    }
+    // The buffer holds raw texels, so formats of the same texel size copy as they are
+    ReinterpretImage(dst, src, copies);
+    return true;
+}
+
 void TextureCacheRuntime::ReinterpretImage(Image& dst, Image& src,
                                            std::span<const VideoCommon::ImageCopy> copies) {
     if (copies.empty()) {
@@ -1056,12 +1139,12 @@ void TextureCacheRuntime::ReinterpretImage(Image& dst, Image& src,
     const u32 bpp_out = dst_block_size / DefaultBlockWidth(dst.info.format);
     const size_t alignment = std::max({4U, src_block_size, dst_block_size});
     size_t total_size = 0;
-    for (const auto& copy : copies) {
-        auto source = copy;
+    for (const VideoCommon::ImageCopy& copy : copies) {
+        VideoCommon::ImageCopy source = copy;
         source.src_offset.x = (bpp_out * copy.src_offset.x) / bpp_in;
         source.extent.width = (bpp_out * copy.extent.width) / bpp_in;
-        auto& in = vk_in_copies.emplace_back(MakeBufferImageCopy(source, true, src_aspect_mask));
-        auto& out = vk_out_copies.emplace_back(MakeBufferImageCopy(copy, false, dst_aspect_mask));
+        VkBufferImageCopy& in = vk_in_copies.emplace_back(MakeBufferImageCopy(source, true, src_aspect_mask));
+        VkBufferImageCopy& out = vk_out_copies.emplace_back(MakeBufferImageCopy(copy, false, dst_aspect_mask));
         // Keep scratch ranges separate for each copy region.
         total_size = Common::AlignUp(total_size, alignment);
         in.bufferOffset = total_size;
@@ -1224,8 +1307,8 @@ void TextureCacheRuntime::BlitImage(Framebuffer* dst_framebuffer, ImageView& dst
     }
     if (!direct_msaa_copy &&
         aspect_mask == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
-        const auto format = src.format;
-        const auto can_blit_depth_stencil = [this, format] {
+        const VideoCore::Surface::PixelFormat format = src.format;
+        const bool can_blit_depth_stencil = [this, format] {
             switch (format) {
             case VideoCore::Surface::PixelFormat::D24_UNORM_S8_UINT:
             case VideoCore::Surface::PixelFormat::S8_UINT_D24_UNORM:
@@ -1248,9 +1331,13 @@ void TextureCacheRuntime::BlitImage(Framebuffer* dst_framebuffer, ImageView& dst
     const VkImage src_image = src.ImageHandle();
     const VkImageSubresourceLayers dst_layers = MakeSubresourceLayers(&dst);
     const VkImageSubresourceLayers src_layers = MakeSubresourceLayers(&src);
+    // Keep same-image blits/copies in GENERAL: transitioning the whole image to
+    // TRANSFER_DST_OPTIMAL would contradict srcImageLayout = GENERAL.
+    const VkImageLayout dst_layout =
+        src_image == dst_image ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     scheduler.RequestOutsideRenderPassOperationContext();
     scheduler.Record([filter, dst_region, src_region, dst_image, src_image, dst_layers, src_layers,
-                      aspect_mask, is_resolve, direct_msaa_copy](vk::CommandBuffer cmdbuf) {
+                      aspect_mask, is_resolve, direct_msaa_copy, dst_layout](vk::CommandBuffer cmdbuf) {
         const std::array read_barriers{
             VkImageMemoryBarrier{
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -1280,7 +1367,7 @@ void TextureCacheRuntime::BlitImage(Framebuffer* dst_framebuffer, ImageView& dst
                                  VK_ACCESS_TRANSFER_WRITE_BIT,
                 .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
                 .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
-                .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                .newLayout = dst_layout,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = dst_image,
@@ -1301,7 +1388,7 @@ void TextureCacheRuntime::BlitImage(Framebuffer* dst_framebuffer, ImageView& dst
                              VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
                              VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
                              VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
-            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .oldLayout = dst_layout,
             .newLayout = VK_IMAGE_LAYOUT_GENERAL,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -1317,18 +1404,16 @@ void TextureCacheRuntime::BlitImage(Framebuffer* dst_framebuffer, ImageView& dst
         cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                0, nullptr, nullptr, read_barriers);
         if (is_resolve) {
-            cmdbuf.ResolveImage(src_image, VK_IMAGE_LAYOUT_GENERAL, dst_image,
-                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            cmdbuf.ResolveImage(src_image, VK_IMAGE_LAYOUT_GENERAL, dst_image, dst_layout,
                                 MakeImageResolve(dst_region, src_region, dst_layers, src_layers));
         } else if (direct_msaa_copy) {
-            cmdbuf.CopyImage(src_image, VK_IMAGE_LAYOUT_GENERAL, dst_image,
-                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            cmdbuf.CopyImage(src_image, VK_IMAGE_LAYOUT_GENERAL, dst_image, dst_layout,
                              MakeImageCopy(dst_region, src_region, dst_layers, src_layers));
         } else {
             const bool is_linear = filter == Fermi2D::Filter::Bilinear;
             const VkFilter vk_filter = is_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
             cmdbuf.BlitImage(
-                src_image, VK_IMAGE_LAYOUT_GENERAL, dst_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                src_image, VK_IMAGE_LAYOUT_GENERAL, dst_image, dst_layout,
                 MakeImageBlit(dst_region, src_region, dst_layers, src_layers), vk_filter);
         }
         cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
@@ -1427,7 +1512,7 @@ void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
         }
         const u32 dst_granularity = src_unit / std::gcd(src_unit, dst_unit);
         const auto host_size = [this](const Image& image) {
-            auto size = image.info.size;
+            VideoCommon::Extent3D size = image.info.size;
             if (True(image.flags & ImageFlagBits::Rescaled)) {
                 size.width = resolution.ScaleUp(size.width);
                 if (image.info.type == ImageType::e2D) {
@@ -1436,22 +1521,17 @@ void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
             }
             return size;
         };
-        const auto src_size = host_size(src);
-        const auto dst_size = host_size(dst);
+        const VideoCommon::Extent3D src_size = host_size(src);
+        const VideoCommon::Extent3D dst_size = host_size(dst);
         boost::container::small_vector<VideoCommon::ImageCopy, 16> reinterpret_copies;
         reinterpret_copies.reserve(copies.size());
-        for (auto copy : copies) {
-            const auto valid_subresource = [](const auto& sub, const auto& info) {
-                return sub.base_level >= 0 && sub.base_level < info.resources.levels &&
-                       sub.base_level < 32 && sub.base_layer >= 0 &&
-                       sub.base_layer < info.resources.layers && sub.num_layers > 0;
-            };
-            if (!valid_subresource(copy.src_subresource, src.info) ||
-                !valid_subresource(copy.dst_subresource, dst.info)) {
+        for (VideoCommon::ImageCopy copy : copies) {
+            if (!ValidSubresource(copy.src_subresource, src.info) ||
+                !ValidSubresource(copy.dst_subresource, dst.info)) {
                 continue;
             }
-            const auto src_mip = VideoCommon::MipSize(src_size, copy.src_subresource.base_level);
-            const auto dst_mip = VideoCommon::MipSize(dst_size, copy.dst_subresource.base_level);
+            const VideoCommon::Extent3D src_mip = VideoCommon::MipSize(src_size, copy.src_subresource.base_level);
+            const VideoCommon::Extent3D dst_mip = VideoCommon::MipSize(dst_size, copy.dst_subresource.base_level);
             if (copy.src_offset.x < 0 || copy.dst_offset.x < 0 ||
                 copy.src_offset.y < 0 || copy.dst_offset.y < 0 ||
                 copy.src_offset.z < 0 || copy.dst_offset.z < 0 ||
@@ -1601,6 +1681,81 @@ void TextureCacheRuntime::CopyImageMSAA(Image& dst, Image& src,
     UNIMPLEMENTED_MSG("Copying images with different samples is not supported.");
 }
 
+bool TextureCacheRuntime::CopyDepthToMSAAAlias(Image& dst, Image& src) {
+    const VkImageAspectFlags aspect = dst.AspectMask();
+    if (src.info.num_samples != 1 || dst.info.num_samples == 1 ||
+        (aspect & VK_IMAGE_ASPECT_DEPTH_BIT) == 0 || src.AspectMask() != aspect) {
+        return false;
+    }
+    const bool is_rescaled = True(dst.flags & VideoCommon::ImageFlagBits::Rescaled);
+    if (is_rescaled != True(src.flags & VideoCommon::ImageFlagBits::Rescaled)) {
+        return false;
+    }
+    // Both images are at the same scale, so the MSAA sample grid still matches the 1x pixels.
+    const u32 width = is_rescaled ? resolution.ScaleUp(dst.info.size.width) : dst.info.size.width;
+    const u32 height =
+        is_rescaled ? resolution.ScaleUp(dst.info.size.height) : dst.info.size.height;
+    const auto [samples_x, samples_y] = VideoCommon::SamplesLog2(dst.info.num_samples);
+    const VideoCommon::ImageCopy copy{
+        .src_subresource = {},
+        .dst_subresource = {},
+        .src_offset = {},
+        .dst_offset = {},
+        .extent = {width >> samples_x, height >> samples_y, 1},
+    };
+    const bool copy_stencil = (aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0 &&
+                              device.IsExtShaderStencilExportSupported();
+    TransitionImageLayout(dst);
+    scheduler.RequestOutsideRenderPassOperationContext();
+    const VkImageSubresourceRange range{
+        .aspectMask = aspect,
+        .baseMipLevel = 0,
+        .levelCount = VK_REMAINING_MIP_LEVELS,
+        .baseArrayLayer = 0,
+        .layerCount = VK_REMAINING_ARRAY_LAYERS,
+    };
+    constexpr VkPipelineStageFlags write_stages =
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+        VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    // The source was last written as a depth attachment, the copy reads it in a fragment shader.
+    scheduler.Record([image = src.Handle(), range, write_stages](vk::CommandBuffer cmdbuf) {
+        const VkImageMemoryBarrier barrier{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                             VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = image,
+            .subresourceRange = range,
+        };
+        cmdbuf.PipelineBarrier(write_stages, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, barrier);
+    });
+    blit_image_helper.CopyToMSAADepth(render_pass_cache, dst.Handle(), dst.info.format,
+                                      src.Handle(), dst.info.num_samples, std::span(&copy, 1),
+                                      copy_stencil);
+    // Later writes to the source must wait until the copy has read it.
+    scheduler.Record([image = src.Handle(), range, write_stages](vk::CommandBuffer cmdbuf) {
+        const VkImageMemoryBarrier barrier{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = 0,
+            .dstAccessMask = 0,
+            .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = image,
+            .subresourceRange = range,
+        };
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, write_stages, 0, barrier);
+    });
+    return true;
+}
+
 u64 TextureCacheRuntime::GetDeviceLocalMemory() const {
     return device.GetDeviceLocalMemory();
 }
@@ -1634,7 +1789,7 @@ VkImage TextureCacheRuntime::AcquireMsaaScratchImage(const VkImageCreateInfo& im
     };
     for (size_t index = 0; index < msaa_scratch_images.size(); ++index)
     {
-        auto & scratch = msaa_scratch_images[index];
+        MsaaScratchImage & scratch = msaa_scratch_images[index];
         if (scratch.key != key || !scheduler.IsFree(scratch.tick)) {
             continue;
         }
@@ -1767,6 +1922,7 @@ void TextureCacheRuntime::ReleaseMsaaScratchImage(VkImage image) {
 }
 
 void TextureCacheRuntime::TickFrame() {
+    ++frame_counter;
     msaa_scratch_last = static_cast<size_t>(-1);
     // Retire completed views/framebuffers before their scratch images are evicted.
     blit_image_helper.TickFrame();
@@ -1778,6 +1934,20 @@ void TextureCacheRuntime::TickFrame() {
         }
         return ++scratch.unused_frames > MAX_UNUSED_SCRATCH_FRAMES;
     });
+    static constexpr u64 MAX_UNUSED_TEMP_BUFFER_FRAMES = 300;
+    bool retired_any = false;
+    for (size_t level = 0; level < indexing_slots; ++level) {
+        if (buffers[level] && frame_counter - buffer_frames[level] >= MAX_UNUSED_TEMP_BUFFER_FRAMES &&
+            scheduler.IsFree(buffer_ticks[level])) {
+            buffers[level].reset();
+            buffer_ticks[level] = 0;
+            buffer_frames[level] = 0;
+            retired_any = true;
+        }
+    }
+    if (retired_any) {
+        Common::PurgeHostHeap();
+    }
 }
 
 Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu_addr_,
@@ -1815,7 +1985,7 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
     storage_image_views.resize(info.resources.levels);
     if (IsPixelFormatASTC(info.format) && !runtime->device.IsOptimalAstcSupported() &&
         videoSettings.astc_recompression == AstcRecompression::Uncompressed) {
-        const auto& device = runtime->device.GetLogical();
+        const vk::Device& device = runtime->device.GetLogical();
         for (s32 level = 0; level < info.resources.levels; ++level) {
             storage_image_views[level] =
                 MakeStorageView(device, level, *original_image, VK_FORMAT_R8G8B8A8_UNORM);
@@ -1874,7 +2044,7 @@ void Image::UploadMemory(VkBuffer buffer, VkDeviceSize offset,
 
         const VkImage scratch_image = runtime->AcquireMsaaScratchImage(scratch_ci);
         scheduler->RequestOutsideRenderPassOperationContext();
-        auto vk_copies = TransformBufferImageCopies(copies, offset, scratch_aspect);
+        boost::container::small_vector<VkBufferImageCopy, 16> vk_copies = TransformBufferImageCopies(copies, offset, scratch_aspect);
         scheduler->Record([src_buffer = buffer, scratch_image, scratch_aspect,
                            vk_copies = std::move(vk_copies)](vk::CommandBuffer cmdbuf) {
             CopyBufferToImage(cmdbuf, src_buffer, scratch_image, scratch_aspect, false, vk_copies);
@@ -1887,7 +2057,7 @@ void Image::UploadMemory(VkBuffer buffer, VkDeviceSize offset,
         const auto [samples_x, samples_y] = VideoCommon::SamplesLog2(info.num_samples);
         boost::container::small_vector<VideoCommon::ImageCopy, 16> image_copies;
         image_copies.reserve(copies.size());
-        for (const auto& copy : copies) {
+        for (const VideoCommon::BufferImageCopy& copy : copies) {
             image_copies.push_back(VideoCommon::ImageCopy{
                 .src_subresource = copy.image_subresource,
                 .dst_subresource = copy.image_subresource,
@@ -1927,7 +2097,7 @@ void Image::UploadMemory(VkBuffer buffer, VkDeviceSize offset,
     }
 
     scheduler->RequestOutsideRenderPassOperationContext();
-    auto vk_copies = TransformBufferImageCopies(copies, offset, aspect_mask);
+    boost::container::small_vector<VkBufferImageCopy, 16> vk_copies = TransformBufferImageCopies(copies, offset, aspect_mask);
     const VkBuffer src_buffer = buffer;
     const VkImage vk_image = *original_image;
     const VkImageAspectFlags vk_aspect_mask = aspect_mask;
@@ -1976,8 +2146,27 @@ void Image::DownloadMemory(VkBuffer buffer, size_t offset,
     DownloadMemory(buffer_handles, buffer_offsets, copies);
 }
 
+VkFormat Image::PackedDepthStencilHostFormat() const {
+    if (info.num_samples != 1 || (info.format != PixelFormat::S8_UINT_D24_UNORM &&
+                                  info.format != PixelFormat::D24_UNORM_S8_UINT)) {
+        return VK_FORMAT_UNDEFINED;
+    }
+    const VkFormat format =
+        MaxwellToVK::SurfaceFormat(runtime->device, FormatType::Optimal, false, info.format).format;
+    return format == VK_FORMAT_D24_UNORM_S8_UINT || format == VK_FORMAT_D32_SFLOAT_S8_UINT
+               ? format
+               : VK_FORMAT_UNDEFINED;
+}
+
+bool Image::CanPackDepthStencil() const {
+    return PackedDepthStencilHostFormat() != VK_FORMAT_UNDEFINED;
+}
+
 void Image::DownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t> offsets_span,
                            std::span<const VideoCommon::BufferImageCopy> copies) {
+    if (copies.empty()) {
+        return;
+    }
     const bool is_rescaled = True(flags & ImageFlagBits::Rescaled);
     if (is_rescaled) {
         ScaleDown();
@@ -1985,10 +2174,38 @@ void Image::DownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t> o
     boost::container::small_vector<VkBuffer, 8> buffers_vector{};
     boost::container::small_vector<boost::container::small_vector<VkBufferImageCopy, 16>, 8>
         vk_copies;
-    for (size_t index = 0; index < buffers_span.size(); index++) {
-        buffers_vector.emplace_back(buffers_span[index]);
-        vk_copies.emplace_back(
-            TransformBufferImageCopies(copies, offsets_span[index], aspect_mask));
+    // Vulkan copies the depth and stencil aspects of D24S8 apart: depth as 32-bit words, stencil
+    // as bytes. Written to the same offset, the stencil bytes overwrote the depth. Read both into
+    // their own planes of a scratch buffer, pack them there into the guest's texels, then copy
+    // the packed texels to every destination.
+    const VkFormat packed_format = PackedDepthStencilHostFormat();
+    StagingBufferRef scratch{};
+    boost::container::small_vector<D24S8DownloadPlanes, 8> planes;
+    boost::container::small_vector<VkBufferImageCopy, 16> packed_copies;
+    if (packed_format != VK_FORMAT_UNDEFINED) {
+        packed_copies = TransformBufferImageCopies(copies, 0, VK_IMAGE_ASPECT_DEPTH_BIT);
+        const VkDeviceSize alignment =
+            std::max<VkDeviceSize>(runtime->device.GetStorageBufferAlignment(), 4);
+        VkDeviceSize size = 0;
+        for (const VkBufferImageCopy& copy : packed_copies) {
+            planes.push_back(SplitD24S8Download(copy, size, alignment));
+            size = planes.back().End();
+        }
+        scratch = runtime->staging_buffer_pool.Request(size, MemoryUsage::DeviceLocal);
+        buffers_vector.push_back(scratch.buffer);
+        boost::container::small_vector<VkBufferImageCopy, 16>& regions = vk_copies.emplace_back();
+        for (const D24S8DownloadPlanes& plane : planes) {
+            for (VkBufferImageCopy copy : plane.copies) {
+                copy.bufferOffset += scratch.offset;
+                regions.push_back(copy);
+            }
+        }
+    } else {
+        for (size_t index = 0; index < buffers_span.size(); index++) {
+            buffers_vector.emplace_back(buffers_span[index]);
+            vk_copies.emplace_back(
+                TransformBufferImageCopies(copies, offsets_span[index], aspect_mask));
+        }
     }
     scheduler->RequestOutsideRenderPassOperationContext();
     scheduler->Record([buffers = std::move(buffers_vector), image = *original_image,
@@ -2048,6 +2265,45 @@ void Image::DownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t> o
         cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                                0, memory_write_barrier, nullptr, image_write_barrier);
     });
+    if (packed_format != VK_FORMAT_UNDEFINED) {
+        for (const D24S8DownloadPlanes& plane : planes) {
+            runtime->depth_stencil_pack_pass->Pack(
+                scratch.buffer, scratch.offset + plane.copies[0].bufferOffset,
+                scratch.offset + plane.copies[1].bufferOffset, plane.texels,
+                packed_format == VK_FORMAT_D32_SFLOAT_S8_UINT,
+                info.format == PixelFormat::S8_UINT_D24_UNORM);
+        }
+        struct Scatter {
+            VkBuffer buffer;
+            boost::container::small_vector<VkBufferCopy, 8> copies;
+        };
+        boost::container::small_vector<Scatter, 2> destinations;
+        for (size_t index = 0; index < buffers_span.size(); ++index) {
+            Scatter& dst = destinations.emplace_back(Scatter{buffers_span[index], {}});
+            for (size_t plane = 0; plane < planes.size(); ++plane) {
+                AppendD24S8DownloadScatter(packed_copies[plane],
+                                           scratch.offset + planes[plane].copies[0].bufferOffset,
+                                           offsets_span[index], dst.copies);
+            }
+        }
+        scheduler->RequestOutsideRenderPassOperationContext();
+        scheduler->Record([src = scratch.buffer,
+                           destinations = std::move(destinations)](vk::CommandBuffer cmdbuf) {
+            for (const Scatter& dst : destinations) {
+                cmdbuf.CopyBuffer(src, dst.buffer, dst.copies);
+            }
+            static constexpr VkMemoryBarrier COPIED{
+                .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT |
+                                 VK_ACCESS_HOST_READ_BIT,
+            };
+            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                   VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                                   0, COPIED);
+        });
+    }
     if (is_rescaled) {
         ScaleUp(true);
     }
@@ -2064,9 +2320,9 @@ void Image::DownloadMemory(const StagingBufferRef& map, std::span<const BufferIm
 }
 
 VkImageView Image::StorageImageView(s32 level) noexcept {
-    auto& view = storage_image_views[level];
+    vk::ImageView& view = storage_image_views[level];
     if (!view) {
-        const auto format_info =
+        const MaxwellToVK::FormatInfo format_info =
             MaxwellToVK::SurfaceFormat(runtime->device, FormatType::Optimal, true, info.format);
         view =
             MakeStorageView(runtime->device.GetLogical(), level, current_image, format_info.format);
@@ -2079,7 +2335,7 @@ bool Image::IsRescaled() const noexcept {
 }
 
 bool Image::ScaleUp(bool ignore) {
-    const auto& resolution = runtime->resolution;
+    const Settings::ResolutionScalingInfo& resolution = runtime->resolution;
     if (!resolution.active) {
         return false;
     }
@@ -2090,14 +2346,11 @@ bool Image::ScaleUp(bool ignore) {
     flags |= ImageFlagBits::Rescaled;
     has_scaled = true;
     if (!scaled_image) {
-        const bool is_2d = info.type == ImageType::e2D;
-        const u32 scaled_width = resolution.ScaleUp(info.size.width);
-        const u32 scaled_height = is_2d ? resolution.ScaleUp(info.size.height) : info.size.height;
-        auto scaled_info = info;
-        scaled_info.size.width = scaled_width;
-        scaled_info.size.height = scaled_height;
-        scaled_image = MakeImage(runtime->device, runtime->memory_allocator, scaled_info,
+        scaled_image = MakeImage(runtime->device, runtime->memory_allocator,
+                                 VideoCommon::ScaledImageInfo(info, resolution),
                                  runtime->ViewFormats(info.format));
+        // The scale helper renders into the new image through a render pass that loads it
+        RecordInitialLayout(*scheduler, *scaled_image, ImageAspectMask(info.format));
         ignore = false;
     }
     current_image = *scaled_image;
@@ -2118,7 +2371,7 @@ bool Image::ScaleUp(bool ignore) {
 }
 
 bool Image::ScaleDown(bool ignore) {
-    const auto& resolution = runtime->resolution;
+    const Settings::ResolutionScalingInfo& resolution = runtime->resolution;
     if (!resolution.active) {
         return false;
     }
@@ -2144,91 +2397,120 @@ bool Image::ScaleDown(bool ignore) {
     return true;
 }
 
+s32 Image::CurrentLevels() const {
+    if (True(flags & ImageFlagBits::Rescaled)) {
+        return VideoCommon::ScaledImageInfo(info, runtime->resolution).resources.levels;
+    }
+    return info.resources.levels;
+}
+
 bool Image::BlitScaleHelper(bool scale_up) {
     using namespace VideoCommon;
-    static constexpr auto BLIT_OPERATION = Tegra::Engines::Fermi2D::Operation::SrcCopy;
+    static constexpr Tegra::Engines::Fermi2D::Operation BLIT_OPERATION = Tegra::Engines::Fermi2D::Operation::SrcCopy;
     const bool is_color{aspect_mask == VK_IMAGE_ASPECT_COLOR_BIT};
-    const bool is_bilinear{is_color && !IsPixelFormatInteger(info.format)};
-    const auto operation = is_bilinear ? Tegra::Engines::Fermi2D::Filter::Bilinear
-                                       : Tegra::Engines::Fermi2D::Filter::Point;
-
-    const bool is_2d = info.type == ImageType::e2D;
-    const auto& resolution = runtime->resolution;
-    const u32 scaled_width = resolution.ScaleUp(info.size.width);
-    const u32 scaled_height = is_2d ? resolution.ScaleUp(info.size.height) : info.size.height;
-    std::unique_ptr<ImageView>& blit_view = scale_up ? scale_view : normal_view;
-    std::unique_ptr<Framebuffer>& blit_framebuffer =
-        scale_up ? scale_framebuffer : normal_framebuffer;
-    if (!blit_view) {
-        const auto view_info = ImageViewInfo(ImageViewType::e2D, info.format);
-        blit_view = std::make_unique<ImageView>(*runtime, view_info, NULL_IMAGE_ID, *this);
-    }
-
-    const u32 src_width = scale_up ? info.size.width : scaled_width;
-    const u32 src_height = scale_up ? info.size.height : scaled_height;
-    const u32 dst_width = scale_up ? scaled_width : info.size.width;
-    const u32 dst_height = scale_up ? scaled_height : info.size.height;
-    const Region2D src_region{
-        .start = {0, 0},
-        .end = {static_cast<s32>(src_width), static_cast<s32>(src_height)},
-    };
-    const Region2D dst_region{
-        .start = {0, 0},
-        .end = {static_cast<s32>(dst_width), static_cast<s32>(dst_height)},
-    };
-    const VkExtent2D extent{
-        .width = std::max(scaled_width, info.size.width),
-        .height = std::max(scaled_height, info.size.height),
-    };
-
-    auto* view_ptr = blit_view.get();
-    if (aspect_mask == VK_IMAGE_ASPECT_COLOR_BIT) {
-        if (!blit_framebuffer) {
-            blit_framebuffer =
-                std::make_unique<Framebuffer>(*runtime, view_ptr, nullptr, extent, scale_up);
-        }
-        const auto color_view = blit_view->Handle(Shader::TextureType::Color2D);
-
-        runtime->blit_image_helper.BlitColor(blit_framebuffer.get(), color_view, dst_region,
-                                             src_region, operation, BLIT_OPERATION);
-    } else if (aspect_mask == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
-        if (!blit_framebuffer) {
-            blit_framebuffer =
-                std::make_unique<Framebuffer>(*runtime, nullptr, view_ptr, extent, scale_up);
-        }
-        runtime->blit_image_helper.BlitDepthStencil(blit_framebuffer.get(), blit_view->DepthView(),
-                                                    blit_view->StencilView(), dst_region,
-                                                    src_region, operation, BLIT_OPERATION);
-    } else {
-        // TODO: Use helper blits where applicable
-        flags &= ~ImageFlagBits::Rescaled;
+    const bool has_depth{(aspect_mask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0};
+    if (!is_color && !has_depth) {
+        current_image = scale_up ? *original_image : *scaled_image;
+        flags = scale_up ? flags & ~ImageFlagBits::Rescaled : flags | ImageFlagBits::Rescaled;
         LOG_ERROR(Render_Vulkan, "Device does not support scaling format {}", info.format);
         return false;
+    }
+    const bool is_bilinear{is_color && !IsPixelFormatInteger(info.format)};
+    const Tegra::Engines::Fermi2D::Filter filter = is_bilinear ? Tegra::Engines::Fermi2D::Filter::Bilinear
+                                    : Tegra::Engines::Fermi2D::Filter::Point;
+
+    const bool is_2d = info.type == ImageType::e2D;
+    const Settings::ResolutionScalingInfo& resolution = runtime->resolution;
+    const Extent2D native_size{info.size.width, info.size.height};
+    const Extent2D scaled_size{
+        .width = resolution.ScaleUp(info.size.width),
+        .height = is_2d ? resolution.ScaleUp(info.size.height) : info.size.height,
+    };
+    const Extent2D src_size = scale_up ? native_size : scaled_size;
+    const Extent2D dst_size = scale_up ? scaled_size : native_size;
+    const VkImage src_image = scale_up ? *original_image : *scaled_image;
+    const VkImage dst_image = scale_up ? *scaled_image : *original_image;
+    std::vector<ScaleHelperTarget>& src_targets = scale_up ? original_helper_targets : scaled_helper_targets;
+    std::vector<ScaleHelperTarget>& dst_targets = scale_up ? scaled_helper_targets : original_helper_targets;
+
+    const s32 num_levels = ScaledImageInfo(info, resolution).resources.levels;
+    for (s32 layer = 0; layer < info.resources.layers; ++layer) {
+        for (s32 level = 0; level < num_levels; ++level) {
+            const Region2D src_region = LevelRegion(src_size, level);
+            const Region2D dst_region = LevelRegion(dst_size, level);
+            ImageView& src_view = *HelperTarget(src_targets, src_image, layer, level).view;
+            ScaleHelperTarget& dst = HelperTarget(dst_targets, dst_image, layer, level);
+            if (!dst.framebuffer) {
+                const VkExtent2D extent{
+                    .width = static_cast<u32>(dst_region.end.x),
+                    .height = static_cast<u32>(dst_region.end.y),
+                };
+                ImageView* const dst_view = dst.view.get();
+                dst.framebuffer = std::make_unique<Framebuffer>(
+                    *runtime, is_color ? dst_view : nullptr, is_color ? nullptr : dst_view, extent,
+                    scale_up);
+            }
+            if (is_color) {
+                runtime->blit_image_helper.BlitColor(
+                    dst.framebuffer.get(), src_view.Handle(Shader::TextureType::Color2D),
+                    dst_region, src_region, filter, BLIT_OPERATION);
+            } else {
+                const VkImageView src_stencil_view =
+                    (aspect_mask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0 ? src_view.StencilView()
+                                                                     : VK_NULL_HANDLE;
+                runtime->blit_image_helper.BlitDepthStencil(
+                    dst.framebuffer.get(), src_view.DepthView(), src_stencil_view, dst_region,
+                    src_region, filter, BLIT_OPERATION);
+            }
+        }
     }
     return true;
 }
 
+Image::ScaleHelperTarget& Image::HelperTarget(std::vector<ScaleHelperTarget>& targets,
+                                              VkImage image, s32 layer, s32 level) {
+    const s32 num_levels = info.resources.levels;
+    targets.resize(static_cast<size_t>(info.resources.layers * num_levels));
+    ScaleHelperTarget& target = targets[static_cast<size_t>(layer * num_levels + level)];
+    if (!target.view) {
+        const SubresourceRange range{
+            .base = {.level = level, .layer = layer},
+            .extent = {.levels = 1, .layers = 1},
+        };
+        const VideoCommon::ImageViewInfo view_info(VideoCommon::ImageViewType::e2D, info.format,
+                                                   range);
+        target.view = std::make_unique<ImageView>(*runtime, view_info, VideoCommon::NULL_IMAGE_ID,
+                                                  *this, image);
+    }
+    return target;
+}
+
 bool Image::NeedsScaleHelper() const {
-    const auto& device = runtime->device;
+    const Device& device = runtime->device;
     const bool needs_msaa_helper = info.num_samples > 1 && device.CantBlitMSAA();
     if (needs_msaa_helper) {
         return true;
     }
-    static constexpr auto OPTIMAL_FORMAT = FormatType::Optimal;
-    const auto vk_format =
+    static constexpr FormatType OPTIMAL_FORMAT = FormatType::Optimal;
+    const VkFormat vk_format =
         MaxwellToVK::SurfaceFormat(device, OPTIMAL_FORMAT, false, info.format).format;
-    const auto blit_usage = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+    const VkFormatFeatureFlags blit_usage = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
     const bool needs_blit_helper = !device.IsFormatSupported(vk_format, blit_usage, OPTIMAL_FORMAT);
     return needs_blit_helper;
 }
 
 ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewInfo& info,
                      ImageId image_id_, Image& image)
+    : ImageView{runtime, info, image_id_, image, image.Handle()} {}
+
+ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewInfo& info,
+                     ImageId image_id_, Image& image, VkImage handle)
     : VideoCommon::ImageViewBase{info, image.info, image_id_, image.gpu_addr},
-      device{&runtime.device}, image_handle{image.Handle()},
+      device{&runtime.device}, image_handle{handle},
       samples(ConvertSampleCount(runtime.device, image.info.num_samples)) {
     using Shader::TextureType;
 
+    range = VideoCommon::ClampLevels(range, image.CurrentLevels());
     const VkImageAspectFlags aspect_mask = ImageViewAspectMask(info);
     std::array<SwizzleSource, 4> swizzle{
         SwizzleSource::R,
@@ -2244,15 +2526,33 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
             std::ranges::transform(swizzle, swizzle.begin(), ConvertGreenRed);
         }
     }
-    const auto format_info = MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, format);
+    const MaxwellToVK::FormatInfo format_info = MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, format);
     // A swizzle naming the values of the channels the format lacks reads like the identity
     const size_t num_channels = NumColorChannels(format_info.format);
     identity_swizzle = true;
     for (size_t component = 0; component < swizzle.size(); ++component) {
-        const auto own = static_cast<SwizzleSource>(static_cast<u32>(SwizzleSource::R) + component);
-        const auto lacked = component == 3 ? SwizzleSource::OneFloat : SwizzleSource::Zero;
+        const Tegra::Texture::SwizzleSource own = static_cast<SwizzleSource>(static_cast<u32>(SwizzleSource::R) + component);
+        const Tegra::Texture::SwizzleSource lacked = component == 3 ? SwizzleSource::OneFloat : SwizzleSource::Zero;
         identity_swizzle &= swizzle[component] == own ||
                             (component >= num_channels && swizzle[component] == lacked);
+    }
+    // Maxwell TICs encode BGRA8/BGRX8 as A8B8G8R8_UNORM with a B/G/R/* swizzle. Vulkan storage
+    // image views require an identity component mapping, so preserve the R/B swap through
+    // B8G8R8A8_UNORM for typeless formatted image loads/stores when the device and backing image
+    // support it. The backing image is only created with a mutable format when the device has
+    // image format lists (Vulkan 1.2 or VK_KHR_image_format_list); without it the view is invalid.
+    typeless_storage_format = format;
+    if (!info.IsRenderTarget() && device->IsKhrImageFormatListSupported() &&
+        format == PixelFormat::A8B8G8R8_UNORM &&
+        swizzle[0] == SwizzleSource::B && swizzle[1] == SwizzleSource::G &&
+        swizzle[2] == SwizzleSource::R &&
+        (swizzle[3] == SwizzleSource::A || swizzle[3] == SwizzleSource::OneFloat ||
+         swizzle[3] == SwizzleSource::Zero) &&
+        VideoCore::Surface::IsViewCompatible(image.info.format, PixelFormat::B8G8R8A8_UNORM, false,
+                                             true) &&
+        device->IsFormatSupported(VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,
+                                  FormatType::Optimal)) {
+        typeless_storage_format = PixelFormat::B8G8R8A8_UNORM;
     }
     const VkImageViewUsageCreateInfo image_view_usage{
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
@@ -2266,7 +2566,7 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         .pNext = &image_view_usage,
         .flags = 0,
-        .image = image.Handle(),
+        .image = image_handle,
         .viewType = VkImageViewType{},
         .format = format_info.format,
         .components{
@@ -2275,7 +2575,7 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
             .b = ComponentSwizzle(swizzle[2]),
             .a = ComponentSwizzle(swizzle[3]),
         },
-        .subresourceRange = MakeSubresourceRange(aspect_mask, info.range),
+        .subresourceRange = MakeSubresourceRange(aspect_mask, range),
     };
     const auto create = [&](TextureType tex_type, std::optional<u32> num_layers) {
         VkImageViewCreateInfo ci{create_info};
@@ -2341,7 +2641,7 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::NullImageV
     for (size_t i = 0; i < NullImage::Count; ++i)
         null_images[i] = runtime.memory_allocator.CreateImage(NullImage::ImageInfo(i));
     for (size_t i = 0; i < Shader::NUM_TEXTURE_TYPES; ++i) {
-        const auto type = static_cast<Shader::TextureType>(i);
+        const Shader::TextureType type = static_cast<Shader::TextureType>(i);
         if (type == Shader::TextureType::Buffer) continue;
         image_views[i] = device->GetLogical().CreateImageView(
             NullImage::ViewInfo(type, *null_images[NullImage::Index(type)]));
@@ -2375,7 +2675,7 @@ VkImageView ImageView::DepthView() {
     if (depth_view) {
         return *depth_view;
     }
-    const auto& info = MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, format);
+    const MaxwellToVK::FormatInfo& info = MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, format);
     depth_view = MakeView(info.format, VK_IMAGE_ASPECT_DEPTH_BIT);
     return *depth_view;
 }
@@ -2387,7 +2687,7 @@ VkImageView ImageView::StencilView() {
     if (stencil_view) {
         return *stencil_view;
     }
-    const auto& info = MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, format);
+    const MaxwellToVK::FormatInfo& info = MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, format);
     stencil_view = MakeView(info.format, VK_IMAGE_ASPECT_STENCIL_BIT);
     return *stencil_view;
 }
@@ -2409,15 +2709,15 @@ VkImageView ImageView::StorageView(Shader::TextureType texture_type,
         const VkFormat vk_format = image_format == Shader::ImageFormat::Typeless
                                        ? NullImage::Format : Format(image_format);
         const u64 key = (static_cast<u64>(vk_format) << 32) | static_cast<u32>(texture_type);
-        auto& resource = null_storage_images[key];
+        NullStorageImage& resource = null_storage_images[key];
         if (!resource.view) {
             const size_t index = NullImage::Index(texture_type);
-            auto ci = NullImage::ImageInfo(index);
+            VkImageCreateInfo ci = NullImage::ImageInfo(index);
             ci.format = vk_format;
             ci.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
             NullStorageImage candidate;
             candidate.image = null_runtime->memory_allocator.CreateImage(ci);
-            auto view_ci = NullImage::ViewInfo(texture_type, *candidate.image);
+            VkImageViewCreateInfo view_ci = NullImage::ViewInfo(texture_type, *candidate.image);
             view_ci.format = vk_format;
             candidate.view = device->GetLogical().CreateImageView(view_ci);
             const VkImage image = *candidate.image;
@@ -2432,16 +2732,25 @@ VkImageView ImageView::StorageView(Shader::TextureType texture_type,
     if (!image_handle) {
         return VK_NULL_HANDLE;
     }
-    const VkFormat view_format = image_format == Shader::ImageFormat::Typeless
-                                    ? MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal,
-                                                                false, format).format
-                                    : Format(image_format);
+    // A typed view must have the texel size of the image to be view compatible. Games can bind an
+    // image of another size than the shader's load or store (Civilization VII binds an
+    // A2B10G10R10 image to a 64-bit load): the view then takes the image format.
+    if (image_format != Shader::ImageFormat::Typeless &&
+        BytesPerTexel(image_format) != VideoCore::Surface::BytesPerBlock(format)) {
+        image_format = Shader::ImageFormat::Typeless;
+    }
+    const VkFormat view_format =
+        image_format == Shader::ImageFormat::Typeless
+            ? MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, false,
+                                         typeless_storage_format)
+                  .format
+            : Format(image_format);
     if (!storage_views) {
         storage_views = std::make_unique<StorageViews>();
     }
     // Cache views by format and texture type.
     const u64 key = (static_cast<u64>(view_format) << 32) | static_cast<u32>(texture_type);
-    auto& view = storage_views->by_format[key];
+    vk::ImageView& view = storage_views->by_format[key];
     if (!view) {
         view = MakeView(view_format, VK_IMAGE_ASPECT_COLOR_BIT, texture_type,
                         VK_IMAGE_USAGE_STORAGE_BIT);
@@ -2453,15 +2762,15 @@ bool ImageView::IsRescaled() const noexcept {
     if (!slot_images) {
         return false;
     }
-    const auto& slots = *slot_images;
-    const auto& src_image = slots[image_id];
+    const Common::SlotVector<Image>& slots = *slot_images;
+    const Image& src_image = slots[image_id];
     return src_image.IsRescaled();
 }
 
 vk::ImageView ImageView::MakeView(VkFormat vk_format, VkImageAspectFlags aspect_mask,
                                 std::optional<Shader::TextureType> texture_type,
                                 VkImageUsageFlags usage) {
-    auto subresource_range = MakeSubresourceRange(aspect_mask, range);
+    VkImageSubresourceRange subresource_range = MakeSubresourceRange(aspect_mask, range);
     if (texture_type == Shader::TextureType::Color1D ||
         texture_type == Shader::TextureType::Color2D) {
         subresource_range.layerCount = 1;
@@ -2491,9 +2800,9 @@ vk::ImageView ImageView::MakeView(VkFormat vk_format, VkImageAspectFlags aspect_
 }
 
 Sampler::Sampler(TextureCacheRuntime& runtime, const Tegra::Texture::TSCEntry& tsc) {
-    const auto& device = runtime.device;
+    const Device& device = runtime.device;
     const bool arbitrary_borders = runtime.device.IsExtCustomBorderColorSupported();
-    const auto color = tsc.BorderColor();
+    const std::array<f32, 4> color = tsc.BorderColor();
 
     const VkSamplerCustomBorderColorCreateInfoEXT border_ci{
         .sType = VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT,
@@ -2590,7 +2899,7 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
     s32 num_layers = 1;
 
     is_rescaled = is_rescaled_;
-    const auto& resolution = runtime.resolution;
+    const Settings::ResolutionScalingInfo& resolution = runtime.resolution;
 
     u32 width = std::numeric_limits<u32>::max();
     u32 height = std::numeric_limits<u32>::max();
@@ -2663,6 +2972,11 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
 
     num_color_buffers = static_cast<u32>(num_colors);
     framebuffer_layers = static_cast<u32>(std::max(num_layers, 1));
+    // Clamp attachment-less or oversized framebuffers to the Vulkan device limits.
+    const VkPhysicalDeviceLimits& limits = runtime.device.DescriptorLimits();
+    render_area.width = std::clamp(render_area.width, 1U, limits.maxFramebufferWidth);
+    render_area.height = std::clamp(render_area.height, 1U, limits.maxFramebufferHeight);
+    framebuffer_layers = std::clamp(framebuffer_layers, 1U, limits.maxFramebufferLayers);
     if (mixed_samples) {
         // Same order as RenderPassCache: MSAA color, depth, single-sample resolve color.
         size_t attachment_index{};
@@ -2795,7 +3109,7 @@ VkFramebuffer Framebuffer::HandleVariant(u32 color_scratch_mask) const {
         }
     }
 
-    auto attachments = framebuffer_attachments;
+    std::array<VkImageView, NUM_RT * 2 + 1> attachments = framebuffer_attachments;
     for (size_t slot = 0; slot < NUM_RT; ++slot) {
         if ((color_scratch_mask & (1u << slot)) == 0) {
             continue;
@@ -2843,7 +3157,7 @@ VkRenderPass Framebuffer::RenderPassVariant(u32 color_scratch_mask) const {
 }
 
 std::array<VkImage, 9> Framebuffer::Images(u32 color_scratch_mask) const noexcept {
-    auto result = images;
+    std::array<VkImage, 9> result = images;
     color_scratch_mask &= duplicate_color_attachment_mask;
     if (color_scratch_mask == 0) {
         return result;
@@ -2858,7 +3172,7 @@ std::array<VkImage, 9> Framebuffer::Images(u32 color_scratch_mask) const noexcep
 
 std::array<VkImageSubresourceRange, 9> Framebuffer::ImageRanges(
     u32 color_scratch_mask) const noexcept {
-    auto result = image_ranges;
+    std::array<VkImageSubresourceRange, 9> result = image_ranges;
     color_scratch_mask &= duplicate_color_attachment_mask;
     if (color_scratch_mask == 0) {
         return result;
@@ -2888,29 +3202,7 @@ void TextureCacheRuntime::AccelerateImageUpload(
 
 void TextureCacheRuntime::TransitionImageLayout(Image& image) {
     if (!image.ExchangeInitialization()) {
-        VkImageMemoryBarrier barrier{
-            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-            .pNext = nullptr,
-            .srcAccessMask = VK_ACCESS_NONE,
-            .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-            .newLayout = VK_IMAGE_LAYOUT_GENERAL,
-            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .image = image.Handle(),
-            .subresourceRange{
-                .aspectMask = image.AspectMask(),
-                .baseMipLevel = 0,
-                .levelCount = VK_REMAINING_MIP_LEVELS,
-                .baseArrayLayer = 0,
-                .layerCount = VK_REMAINING_ARRAY_LAYERS,
-            },
-        };
-        scheduler.RequestOutsideRenderPassOperationContext();
-        scheduler.Record([barrier](vk::CommandBuffer cmdbuf) {
-            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                                   VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, barrier);
-        });
+        RecordInitialLayout(scheduler, image.Handle(), image.AspectMask());
     }
 }
 

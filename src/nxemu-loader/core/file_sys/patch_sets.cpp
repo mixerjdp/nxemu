@@ -131,8 +131,14 @@ uint32_t InvertToSkipNext(uint32_t w)
 
 // Why the host cannot run this word from a cave with native code execution, or nullptr. The native code patcher
 // rewrites these in .text (nxemu-cpu nce/patcher.cpp); a cave is not in .text.
-const char * NativeCodeProblem(uint32_t w)
+const char * NativeCodeProblem(uint32_t w, bool svc_rewritten)
 {
+    constexpr uint32_t MaxSvcId = 0x7F;
+    const bool horizon_svc = (w & 0xFFE0001F) == 0xD4000001 && ((w >> 5) & 0xFFFF) <= MaxSvcId;
+    if (svc_rewritten && horizon_svc)
+    {
+        return nullptr;
+    }
     if ((w & 0xFF000000) == 0xD4000000)
     {
         return "an exception (svc, brk)";
@@ -238,7 +244,7 @@ PatchSets::PatchSets(const std::vector<VirtualFile> & files, const std::string &
             {
                 values.push_back(word.value);
                 reads_page |= word.page_reg >= 0;
-                const char * problem = word.page_reg < 0 && site.words.size() > 1 ? NativeCodeProblem(word.value) : nullptr;
+                const char * problem = word.page_reg < 0 && site.words.size() > 1 ? NativeCodeProblem(word.value, support.native_svc) : nullptr;
                 if (support.native_code && problem != nullptr && native.empty())
                 {
                     native = fmt::format("the cave word {:08x} at module offset {:#x} ({}:{}) is {}, which native code execution cannot run "
@@ -384,7 +390,7 @@ void PatchSets::Parse(const VirtualFile & file, const std::string & build_id, co
                 m_problems.push_back(fmt::format("Patch sets {}:{}: more than {} sites; the rest of the file is ignored", name, line_number, MaxSitesPerFile));
                 return;
             }
-            const auto set = parts.size() >= 6 ? sets.find(parts[1]) : sets.end();
+            const std::unordered_map<std::string, size_t>::iterator set = parts.size() >= 6 ? sets.find(parts[1]) : sets.end();
             if (set == sets.end())
             {
                 m_problems.push_back(fmt::format("Patch sets {}:{}: expected \"site <set> <module> <offset> <original> <word>...\" of a set named before", name, line_number));
@@ -560,7 +566,7 @@ bool PatchSets::Apply(std::span<uint8_t> image, uint32_t page_offset, bool repor
         for (const Site & site : set.sites)
         {
             const std::string where = fmt::format("module offset {:#x} ({}:{})", site.offset, set.file, site.line);
-            if (const auto owner = claimed.find(site.offset); owner != claimed.end())
+            if (const std::unordered_map<uint32_t, const Set *>::iterator owner = claimed.find(site.offset); owner != claimed.end())
             {
                 // Half a fix is worse than none: the earlier set keeps the site and this one stays out
                 problem = fmt::format("{} is patched by set {} of {}", where, owner->second->name, owner->second->file);

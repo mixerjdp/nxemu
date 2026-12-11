@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -31,6 +32,7 @@ namespace Vulkan {
 class CommandPool;
 class Device;
 class Framebuffer;
+class GpuTimer;
 class GraphicsPipeline;
 class StateTracker;
 
@@ -54,8 +56,9 @@ public:
     /// safe to touch worker resources.
     void WaitWorker();
 
-    /// Sends currently recorded work to the worker thread.
-    void DispatchWork();
+    /// Sends the current chunk to the worker. Without `urgent`, a sleeping worker is woken
+    /// only once a few chunks wait: the chunks are recorded before any submission anyway.
+    void DispatchWork(bool urgent = true);
 
     /// Requests to begin a renderpass.
     void RequestRenderpass(const Framebuffer* framebuffer, u32 color_scratch_mask = 0);
@@ -90,6 +93,10 @@ public:
     /// the upload buffer run before these writes and would read the previous contents.
     [[nodiscard]] bool IsBufferWritten(VkBuffer buffer) const noexcept;
 
+    void MarkTransformFeedbackCountersWritten() noexcept {
+        transform_feedback_counters_written = true;
+    }
+
     /// Assigns the query cache.
     void SetQueryCache(VideoCommon::QueryCacheBase<QueryCacheParams>& query_cache_) {
         query_cache = &query_cache_;
@@ -104,20 +111,21 @@ public:
     template <typename T>
         requires std::is_invocable_v<T, vk::CommandBuffer, vk::CommandBuffer>
     void RecordWithUploadBuffer(T&& command) {
-        if (chunk->Record(command)) {
-            return;
-        }
-        DispatchWork();
-        (void)chunk->Record(command);
+        RecordCommand(command, true);
     }
 
     template <typename T>
         requires std::is_invocable_v<T, vk::CommandBuffer>
     void Record(T&& c) {
-        this->RecordWithUploadBuffer(
-            [command = std::move(c)](vk::CommandBuffer cmdbuf, vk::CommandBuffer) {
-                command(cmdbuf);
-            });
+        auto command = [command = std::move(c)](vk::CommandBuffer cmdbuf, vk::CommandBuffer) {
+            command(cmdbuf);
+        };
+        RecordCommand(command, false);
+    }
+
+    /// While unchanged, the bindings of the last recorded draw are still bound
+    [[nodiscard]] u64 RecordEpoch() const noexcept {
+        return record_epoch;
     }
 
     /// Returns a value that changes each time a render pass ends and makes its attachment
@@ -154,6 +162,19 @@ public:
     static void ComputeMemoryBarrier(vk::CommandBuffer cmdbuf);
 
 private:
+    /// Records a command; uses_upload opens the upload command buffer before its chunk runs.
+    template <typename T>
+    void RecordCommand(T& command, bool uses_upload) {
+        ++record_epoch;
+        if (!chunk->Record(command)) {
+            DispatchWork();
+            (void)chunk->Record(command);
+        }
+        if (uses_upload) {
+            chunk->MarkUpload();
+        }
+    }
+
     class Command {
     public:
         virtual ~Command() = default;
@@ -218,6 +239,14 @@ private:
             submit = true;
         }
 
+        void MarkUpload() {
+            uses_upload = true;
+        }
+
+        bool UsesUpload() const {
+            return uses_upload;
+        }
+
         bool Empty() const {
             return command_offset == 0;
         }
@@ -234,6 +263,7 @@ private:
 
         size_t command_offset = 0;
         bool submit = false;
+        bool uses_upload = false;
         alignas(std::max_align_t) std::array<u8, 0x8000> data{};
     };
 
@@ -247,8 +277,12 @@ private:
     };
 
     void WorkerThread(std::stop_token stop_token);
+    /// Worker: waits until a chunk is queued or the worker stops
+    void WaitForChunks(std::stop_token stop_token, u32& quick_idles);
 
     void AllocateWorkerCommandBuffer();
+    /// Worker: begins the upload command buffer the first time a submission needs it
+    void OpenWorkerUploadBuffer();
 
     u64 SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_semaphore,
                         std::optional<std::chrono::nanoseconds> frame_budget = std::nullopt);
@@ -266,11 +300,14 @@ private:
 
     std::unique_ptr<MasterSemaphore> master_semaphore;
     std::unique_ptr<CommandPool> command_pool;
+    std::unique_ptr<GpuTimer> gpu_timer;
 
     VideoCommon::QueryCacheBase<QueryCacheParams>* query_cache = nullptr;
 
     vk::CommandBuffer current_cmdbuf;
     vk::CommandBuffer current_upload_cmdbuf;
+    /// Worker: true once current_upload_cmdbuf has begun for the current submission
+    bool upload_cmdbuf_open = false;
 
     std::unique_ptr<CommandChunk> chunk;
     std::function<void()> on_submit;
@@ -281,7 +318,9 @@ private:
     bool all_buffers_written = false;
 
     u32 num_renderpass_images = 0;
+    bool transform_feedback_counters_written = false;
     u64 render_pass_end_tick = 0;
+    u64 record_epoch = 0;
     std::array<VkImage, 9> renderpass_images{};
     std::array<VkImageSubresourceRange, 9> renderpass_image_ranges{};
 
@@ -290,7 +329,13 @@ private:
     std::mutex execution_mutex;
     std::mutex reserve_mutex;
     std::mutex queue_mutex;
+    /// WaitWorker waits here for an empty queue
     std::condition_variable_any event_cv;
+    /// WaitWorker callers, guarded by queue_mutex
+    u32 queue_waiters = 0;
+    /// Chunks in work_queue, readable without queue_mutex. The worker sleeps on it.
+    std::atomic<u32> pending_chunks{0};
+    std::atomic<bool> worker_sleeping{false};
     std::jthread worker_thread;
 };
 

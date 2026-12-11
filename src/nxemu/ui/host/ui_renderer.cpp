@@ -1,9 +1,15 @@
 #include "ui_renderer.h"
+#include "machine_usage.h"
 #include "ui_renderer_internal.h"
 #include <RmlUi/Core/Core.h>
 #include <RmlUi/Core/FileInterface.h>
 #include <RmlUi/Core/Log.h>
-#include <stb_image.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <string_view>
+#include <yuzu_common/stb.h>
 
 namespace
 {
@@ -11,6 +17,47 @@ constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr uint32_t kSetsPerPool = 256;
 constexpr VkDeviceSize kMemoryBlockBytes = 16 * 1024 * 1024;
 constexpr const char * kMemoryScheme = "nxmem:";
+constexpr int kBlurBannerMaxSize = 512;
+constexpr std::string_view kBlurScheme = "nxblur:"; // "nxblur:<source>" = <source> blurred once at load, edges clamped
+
+// Three box blur passes (close to a gaussian) along one axis, the pixels past the edges taken as the edge pixel
+void BoxBlurAxis(stbi_uc * pixels, int width, int height, int radius, bool vertical)
+{
+    const int length = vertical ? height : width;
+    const int lines = vertical ? width : height;
+    const size_t step = vertical ? static_cast<size_t>(width) * 4 : 4;
+    const size_t lineStep = vertical ? 4 : static_cast<size_t>(width) * 4;
+    std::vector<uint32_t> line(static_cast<size_t>(length) * 4);
+    const uint32_t window = static_cast<uint32_t>(radius * 2 + 1);
+    for (int l = 0; l < lines; l++)
+    {
+        stbi_uc * base = pixels + l * lineStep;
+        for (int pass = 0; pass < 3; pass++)
+        {
+            for (int i = 0; i < length; i++)
+            {
+                for (int c = 0; c < 4; c++)
+                {
+                    line[i * 4 + c] = base[i * step + c];
+                }
+            }
+            for (int c = 0; c < 4; c++)
+            {
+                uint32_t sum = 0;
+                for (int k = -radius; k <= radius; k++)
+                {
+                    sum += line[std::clamp(k, 0, length - 1) * 4 + c];
+                }
+                for (int i = 0; i < length; i++)
+                {
+                    base[i * step + c] = static_cast<stbi_uc>((sum + window / 2) / window);
+                    sum += line[std::min(i + radius + 1, length - 1) * 4 + c];
+                    sum -= line[std::max(i - radius, 0) * 4 + c];
+                }
+            }
+        }
+    }
+}
 
 std::vector<uint8_t> ReadFile(const Rml::String & source)
 {
@@ -216,18 +263,60 @@ std::vector<UiRenderer::GraphicsDevice> UiRenderer::GraphicsDevices() const
     return result;
 }
 
+GraphicsIdentity UiRenderer::Graphics() const
+{
+    GraphicsIdentity identity;
+    if (!IsBound())
+    {
+        return identity;
+    }
+    VkPhysicalDeviceIDProperties ids{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+    VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &ids};
+    const auto properties2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(m_api.GetInstanceProcAddr(m_context.instance, "vkGetPhysicalDeviceProperties2"));
+    if (properties2 != nullptr)
+    {
+        properties2(m_context.physicalDevice, &properties);
+        identity.hasLuid = ids.deviceLUIDValid == VK_TRUE;
+        std::memcpy(identity.luid, ids.deviceLUID, sizeof(identity.luid));
+    }
+    else
+    {
+        m_api.GetPhysicalDeviceProperties(m_context.physicalDevice, &properties.properties);
+    }
+    identity.name = properties.properties.deviceName;
+    identity.vendorId = properties.properties.vendorID;
+    identity.deviceId = properties.properties.deviceID;
+    const auto memoryProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(m_api.GetInstanceProcAddr(m_context.instance, "vkGetPhysicalDeviceMemoryProperties"));
+    if (memoryProperties != nullptr && properties.properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+    {
+        VkPhysicalDeviceMemoryProperties memory{};
+        memoryProperties(m_context.physicalDevice, &memory);
+        for (uint32_t i = 0; i < memory.memoryHeapCount; i++)
+        {
+            if ((memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0)
+            {
+                identity.memory = std::max<uint64_t>(identity.memory, memory.memoryHeaps[i].size);
+            }
+        }
+    }
+    return identity;
+}
+
 bool UiRenderer::CreateSamplers()
 {
     VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     info.magFilter = VK_FILTER_LINEAR;
     info.minFilter = VK_FILTER_LINEAR;
-    info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    info.maxLod = VK_LOD_CLAMP_NONE;
     info.addressModeU = info.addressModeV = info.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     if (m_api.CreateSampler(m_context.device, &info, nullptr, &m_textureSampler) != VK_SUCCESS)
     {
         return Fail("Unable to create the interface's texture sampler");
     }
-    // Reads outside a target must not bring its edge pixels back in.
+    // Reads outside a target must not bring its edge pixels back in. Targets have one level.
+    info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    info.maxLod = 0.0f;
     info.addressModeU = info.addressModeV = info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
     info.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     if (m_api.CreateSampler(m_context.device, &info, nullptr, &m_targetSampler) != VK_SUCCESS)
@@ -486,13 +575,13 @@ void UiRenderer::DestroyBuffer(Buffer & buffer)
 }
 
 bool UiRenderer::CreateImage(Image & image, VkExtent2D extent, VkFormat format, VkSampleCountFlagBits samples, VkImageUsageFlags usage,
-                             VkImageAspectFlags aspect)
+                             VkImageAspectFlags aspect, uint32_t levels)
 {
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     info.imageType = VK_IMAGE_TYPE_2D;
     info.format = format;
     info.extent = {extent.width, extent.height, 1};
-    info.mipLevels = 1;
+    info.mipLevels = levels;
     info.arrayLayers = 1;
     info.samples = samples;
     info.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -509,7 +598,8 @@ bool UiRenderer::CreateImage(Image & image, VkExtent2D extent, VkFormat format, 
     view.image = image.image;
     view.viewType = VK_IMAGE_VIEW_TYPE_2D;
     view.format = format;
-    view.subresourceRange = {aspect, 0, 1, 0, 1};
+    view.subresourceRange = {aspect, 0, levels, 0, 1};
+    image.levels = levels;
     if (m_api.CreateImageView(m_context.device, &view, nullptr, &image.view) != VK_SUCCESS)
     {
         DestroyImage(image);
@@ -602,11 +692,20 @@ void UiRenderer::WriteImageSet(const DescriptorSet & set, VkImageView view, VkSa
     m_api.UpdateDescriptorSets(m_context.device, 1, &write, 0, nullptr);
 }
 
-UiRenderer::Texture * UiRenderer::CreateTexture(VkExtent2D extent)
+UiRenderer::Texture * UiRenderer::CreateTexture(VkExtent2D extent, bool mipmaps)
 {
     auto texture = std::make_unique<Texture>();
-    if (!CreateImage(texture->image, extent, kColorFormat, VK_SAMPLE_COUNT_1_BIT,
-                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT))
+    uint32_t levels = 1;
+    for (uint32_t size = std::max(extent.width, extent.height); mipmaps && size > 1; size /= 2)
+    {
+        levels++;
+    }
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (levels > 1)
+    {
+        usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    }
+    if (!CreateImage(texture->image, extent, kColorFormat, VK_SAMPLE_COUNT_1_BIT, usage, VK_IMAGE_ASPECT_COLOR_BIT, levels))
     {
         return nullptr;
     }
@@ -657,14 +756,36 @@ void UiRenderer::FlushUploads()
     for (Upload & upload : m_uploads)
     {
         const VkImage image = upload.texture->image.image;
+        const uint32_t levels = upload.texture->image.levels;
         VulkanTransitionImage(m_api, m_commandBuffer, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, levels);
         VkBufferImageCopy region{};
         region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.imageExtent = {upload.extent.width, upload.extent.height, 1};
         m_api.CmdCopyBufferToImage(m_commandBuffer, upload.staging.buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        // Each smaller level is the one above it halved; the pixels are premultiplied, so averaging them is right.
+        int32_t width = static_cast<int32_t>(upload.extent.width);
+        int32_t height = static_cast<int32_t>(upload.extent.height);
+        for (uint32_t level = 1; level < levels; ++level)
+        {
+            VulkanTransitionImage(m_api, m_commandBuffer, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, level - 1, 1);
+            const int32_t nextWidth = std::max(width / 2, 1);
+            const int32_t nextHeight = std::max(height / 2, 1);
+            VkImageBlit blit{};
+            blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 0, 1};
+            blit.srcOffsets[1] = {width, height, 1};
+            blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
+            blit.dstOffsets[1] = {nextWidth, nextHeight, 1};
+            m_api.CmdBlitImage(m_commandBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
+                               VK_FILTER_LINEAR);
+            VulkanTransitionImage(m_api, m_commandBuffer, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, level - 1, 1);
+            width = nextWidth;
+            height = nextHeight;
+        }
         VulkanTransitionImage(m_api, m_commandBuffer, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, levels - 1, 1);
         Retire([this, staging = upload.staging]() mutable { DestroyBuffer(staging); });
     }
     m_uploads.clear();
@@ -677,11 +798,38 @@ std::string UiRenderer::AddMemoryImage(std::vector<uint8_t> encoded)
     return source;
 }
 
+std::string UiRenderer::AddPixelImage(std::vector<uint8_t> rgba, uint32_t width, uint32_t height, int blurRadius)
+{
+    if (width == 0 || height == 0 || rgba.size() < static_cast<size_t>(width) * height * 4)
+    {
+        return {};
+    }
+    PixelImage image{std::move(rgba), static_cast<int>(width), static_cast<int>(height)};
+    for (size_t i = 3; i < image.rgba.size(); i += 4)
+    {
+        image.rgba[i] = 255;
+    }
+    if (blurRadius > 0)
+    {
+        BoxBlurAxis(image.rgba.data(), image.width, image.height, blurRadius, false);
+        BoxBlurAxis(image.rgba.data(), image.width, image.height, blurRadius, true);
+    }
+    std::string source = kMemoryScheme + std::to_string(m_nextMemoryImage++);
+    m_pixelImages.emplace(source, std::move(image));
+    return source;
+}
+
 void UiRenderer::RemoveMemoryImage(const std::string & source)
 {
+    if (m_pixelImages.erase(source) != 0)
+    {
+        Rml::ReleaseTexture(source);
+        return;
+    }
     if (m_memoryImages.erase(source) != 0)
     {
         Rml::ReleaseTexture(source);
+        Rml::ReleaseTexture(std::string(kBlurScheme) + source);
     }
 }
 
@@ -785,8 +933,15 @@ std::string UiRenderer::FileImageSource(const std::string & utf8Path)
     return utf8Path.starts_with('/') ? "/" + utf8Path : utf8Path;
 }
 
-Rml::TextureHandle UiRenderer::LoadTexture(Rml::Vector2i & dimensions, const Rml::String & source)
+Rml::TextureHandle UiRenderer::LoadTexture(Rml::Vector2i & dimensions, const Rml::String & requested)
 {
+    const bool blur = requested.starts_with(kBlurScheme);
+    const Rml::String source = blur ? requested.substr(kBlurScheme.size()) : requested;
+    if (const std::unordered_map<std::string, PixelImage>::iterator pixels = m_pixelImages.find(source); pixels != m_pixelImages.end() && !blur)
+    {
+        dimensions = {pixels->second.width, pixels->second.height};
+        return GenerateTexture({pixels->second.rgba.data(), pixels->second.rgba.size()}, dimensions);
+    }
     std::vector<uint8_t> file;
     const std::vector<uint8_t> * encoded = &file;
     if (const auto itr = m_memoryImages.find(source); itr != m_memoryImages.end())
@@ -803,13 +958,15 @@ Rml::TextureHandle UiRenderer::LoadTexture(Rml::Vector2i & dimensions, const Rml
     }
 
     int width = 0, height = 0, channels = 0;
-    stbi_uc * pixels = stbi_load_from_memory(encoded->data(), static_cast<int>(encoded->size()), &width, &height, &channels, 4);
-    if (pixels == nullptr)
+    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> image(
+        stbi_load_from_memory(encoded->data(), static_cast<int>(encoded->size()), &width, &height, &channels, 4), stbi_image_free);
+    if (!image)
     {
         return {};
     }
 
-    const size_t size = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+    stbi_uc * pixels = image.get();
+    const size_t size = static_cast<size_t>(width) * height * 4;
     for (size_t i = 0; i < size; i += 4)
     {
         const uint32_t alpha = pixels[i + 3];
@@ -818,10 +975,31 @@ Rml::TextureHandle UiRenderer::LoadTexture(Rml::Vector2i & dimensions, const Rml
         pixels[i + 2] = static_cast<stbi_uc>(pixels[i + 2] * alpha / 255);
     }
 
+    std::vector<stbi_uc> banner;
+    if (blur)
+    {
+        const int largest = std::max(width, height);
+        if (largest > kBlurBannerMaxSize)
+        {
+            const double scale = static_cast<double>(kBlurBannerMaxSize) / largest;
+            const int bannerWidth = std::max(1, static_cast<int>(std::lround(width * scale)));
+            const int bannerHeight = std::max(1, static_cast<int>(std::lround(height * scale)));
+            banner.resize(static_cast<size_t>(bannerWidth) * bannerHeight * 4);
+            if (!stbir_resize_uint8(pixels, width, height, 0, banner.data(), bannerWidth, bannerHeight, 0, 4))
+            {
+                return {};
+            }
+            pixels = banner.data();
+            width = bannerWidth;
+            height = bannerHeight;
+        }
+        const int radius = std::max(2, std::max(width, height) / 200);
+        BoxBlurAxis(pixels, width, height, radius, false);
+        BoxBlurAxis(pixels, width, height, radius, true);
+    }
+
     dimensions = {width, height};
-    const Rml::TextureHandle texture = GenerateTexture({pixels, size}, dimensions);
-    stbi_image_free(pixels);
-    return texture;
+    return GenerateTexture({pixels, static_cast<size_t>(width) * height * 4}, dimensions);
 }
 
 Rml::TextureHandle UiRenderer::GenerateTexture(Rml::Span<const Rml::byte> source, Rml::Vector2i dimensions)
@@ -831,7 +1009,7 @@ Rml::TextureHandle UiRenderer::GenerateTexture(Rml::Span<const Rml::byte> source
         return {};
     }
     const VkExtent2D extent = ExtentOf(dimensions);
-    Texture * texture = CreateTexture(extent);
+    Texture * texture = CreateTexture(extent, true);
     if (texture == nullptr)
     {
         return {};

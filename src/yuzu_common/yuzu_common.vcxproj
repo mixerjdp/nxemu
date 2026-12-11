@@ -72,7 +72,6 @@
     <ClInclude Include="heap_tracker.h" />
     <ClInclude Include="hex_util.h" />
     <ClInclude Include="host_memory.h" />
-    <ClInclude Include="input.h" />
     <ClInclude Include="interface_pointer.h" />
     <ClInclude Include="interface_pointer_def.h" />
     <ClInclude Include="intrusive_list.h" />
@@ -100,6 +99,7 @@
     <ClInclude Include="quaternion.h" />
     <ClInclude Include="range_map.h" />
     <ClInclude Include="range_mutex.h" />
+    <ClInclude Include="recursive_mutex.h" />
     <ClInclude Include="range_sets.h" />
     <ClInclude Include="reader_writer_queue.h" />
     <ClInclude Include="ring_buffer.h" />
@@ -125,6 +125,7 @@
     <ClInclude Include="typed_address.h" />
     <ClInclude Include="uint128.h" />
     <ClInclude Include="unique_function.h" />
+    <ClInclude Include="random_seed.h" />
     <ClInclude Include="uuid.h" />
     <ClInclude Include="vector_math.h" />
     <ClInclude Include="virtual_buffer.h" />

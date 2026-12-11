@@ -43,7 +43,9 @@
 
 #else // _MSC_VER
 
-#define LTO_NOINLINE
+// Thread-local reads must stay out of line: with /GL the linker would inline
+// them and reuse the TLS address after a fiber moved to another host thread.
+#define LTO_NOINLINE __declspec(noinline)
 
 // Locale Cross-Compatibility
 #define locale_t _locale_t
@@ -143,5 +145,21 @@ constexpr std::size_t Size(const C& c) {
         return std::size(c);
     }
 }
+
+/// Base classes for types that may not be copied, or not moved either.
+class NonCopyable {
+protected:
+    NonCopyable() = default;
+    ~NonCopyable() = default;
+    NonCopyable(const NonCopyable&) = delete;
+    NonCopyable& operator=(const NonCopyable&) = delete;
+};
+class NonMoveable {
+protected:
+    NonMoveable() = default;
+    ~NonMoveable() = default;
+    NonMoveable(NonMoveable&&) = delete;
+    NonMoveable& operator=(NonMoveable&&) = delete;
+};
 
 } // namespace Common

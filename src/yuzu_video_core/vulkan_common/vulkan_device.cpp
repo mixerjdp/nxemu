@@ -19,6 +19,7 @@
 #include "yuzu_video_core/vulkan_common/vma.h"
 #include "yuzu_video_core/vulkan_common/vulkan_device.h"
 #include "yuzu_video_core/vulkan_common/vulkan_wrapper.h"
+#include <nxemu-core/settings/identifiers.h>
 #include <nxemu-module-spec/base.h>
 
 #if defined(ANDROID) && (defined(_M_ARM64) || defined(ARCHITECTURE_arm64))
@@ -26,6 +27,7 @@
 #endif
 
 extern IModuleNotification * g_notify;
+extern IModuleSettings * g_settings;
 
 namespace Vulkan
 {
@@ -293,7 +295,7 @@ std::unordered_map<VkFormat, VkFormatProperties> GetFormatProperties(vk::Physica
         VK_FORMAT_S8_UINT,
     };
     std::unordered_map<VkFormat, VkFormatProperties> format_properties;
-    for (const auto format : formats)
+    for (const VkFormat format : formats)
     {
         format_properties.emplace(format, physical.GetFormatProperties(format));
     }
@@ -328,7 +330,7 @@ void OverrideBcnFormats(std::unordered_map<VkFormat, VkFormatProperties> & forma
         VK_FORMAT_BC7_UNORM_BLOCK,
     };
 
-    for (const auto format : bcn_formats)
+    for (const VkFormat format : bcn_formats)
     {
         format_properties[format].linearTilingFeatures = tiling_features;
         format_properties[format].optimalTilingFeatures = tiling_features;
@@ -395,7 +397,7 @@ std::vector<const char *> ExtensionListForVulkan(
 {
     std::vector<const char *> output;
     output.reserve(extensions.size());
-    for (const auto & extension : extensions)
+    for (const std::string & extension : extensions)
     {
         output.push_back(extension.c_str());
     }
@@ -403,6 +405,26 @@ std::vector<const char *> ExtensionListForVulkan(
 }
 
 } // Anonymous namespace
+
+NvidiaArchitecture DetectNvidiaArchitecture(vk::PhysicalDevice physical)
+{
+    std::set<std::string, std::less<>> extensions;
+    for (const VkExtensionProperties & property : physical.EnumerateDeviceExtensionProperties())
+    {
+        extensions.insert(property.extensionName);
+    }
+    return GetNvidiaArchitecture(physical, extensions);
+}
+
+bool HasBrokenFloat16Math(VkDriverId driver_id, NvidiaArchitecture nvidia_arch)
+{
+    if (driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY)
+    {
+        return nvidia_arch >= NvidiaArchitecture::Arch_AmpereOrNewer;
+    }
+    // Intel's compiler crashes when using fp16 on Astral Chain.
+    return driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
+}
 
 void Device::RemoveExtension(bool & extension, const std::string & extension_name)
 {
@@ -456,7 +478,7 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
     const bool is_suitable = GetSuitability(surface != nullptr);
 
     const VkDriverId driver_id = properties.driver.driverID;
-    const auto device_id = properties.properties.deviceID;
+    const uint32_t device_id = properties.properties.deviceID;
     const bool is_radv = driver_id == VK_DRIVER_ID_MESA_RADV;
     const bool is_amd_driver =
         driver_id == VK_DRIVER_ID_AMD_PROPRIETARY || driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE;
@@ -485,7 +507,7 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
     }
 
     SetupFamilies(surface);
-    const auto queue_cis = GetDeviceQueueCreateInfos();
+    const std::vector<VkDeviceQueueCreateInfo> queue_cis = GetDeviceQueueCreateInfos();
 
     // GetSuitability has already configured the linked list of features for us.
     // Reuse it here.
@@ -504,6 +526,22 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
                      VK_DEVICE_DIAGNOSTICS_CONFIG_ENABLE_AUTOMATIC_CHECKPOINTS_BIT_NV,
         };
         first_next = &diagnostics_nv;
+    }
+
+    // AMD's Windows driver fails device-local allocations once the heap is full unless
+    // overallocation is allowed, which lets them fall back to system memory (Lichii #1335).
+    // RADV already allows it by default, so only the AMD drivers opt in.
+    VkDeviceMemoryOverallocationCreateInfoAMD overallocation_amd{
+        .sType = VK_STRUCTURE_TYPE_DEVICE_MEMORY_OVERALLOCATION_CREATE_INFO_AMD,
+        .pNext = first_next,
+        .overallocationBehavior = VK_MEMORY_OVERALLOCATION_BEHAVIOR_ALLOWED_AMD,
+    };
+    if (is_amd_driver &&
+        supported_extensions.contains(VK_AMD_MEMORY_OVERALLOCATION_BEHAVIOR_EXTENSION_NAME))
+    {
+        loaded_extensions.insert(VK_AMD_MEMORY_OVERALLOCATION_BEHAVIOR_EXTENSION_NAME);
+        first_next = &overallocation_amd;
+        LOG_INFO(Render_Vulkan, "VK_AMD_memory_overallocation_behavior enabled: device memory may overflow into system memory");
     }
 
     is_blit_depth24_stencil8_supported = TestDepthStencilBlits(VK_FORMAT_D24_UNORM_S8_UINT);
@@ -548,10 +586,10 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
 
 #if defined(ANDROID) && (defined(_M_ARM64) || defined(ARCHITECTURE_arm64))
         // Patch the driver to enable BCn textures.
-        const auto major = (properties.properties.driverVersion >> 24) << 2;
-        const auto minor = (properties.properties.driverVersion >> 12) & 0xFFFU;
-        const auto vendor = properties.properties.vendorID;
-        const auto patch_status = adrenotools_get_bcn_type(major, minor, vendor);
+        const u32 major = (properties.properties.driverVersion >> 24) << 2;
+        const u32 minor = (properties.properties.driverVersion >> 12) & 0xFFFU;
+        const u32 vendor = properties.properties.vendorID;
+        const adrenotools_bcn_type patch_status = adrenotools_get_bcn_type(major, minor, vendor);
 
         if (patch_status == ADRENOTOOLS_BCN_PATCH)
         {
@@ -587,8 +625,8 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
     if (is_nvidia)
     {
         const u32 nv_major_version = (properties.properties.driverVersion >> 22) & 0x3ff;
-        const auto arch = GetNvidiaArch();
-        if (arch >= NvidiaArchitecture::Arch_AmpereOrNewer)
+        const NvidiaArchitecture arch = GetNvidiaArch();
+        if (HasBrokenFloat16Math(driver_id, arch))
         {
             LOG_WARNING(Render_Vulkan, "Ampere and newer have broken float16 math");
             features.shader_float16_int8.shaderFloat16 = false;
@@ -716,9 +754,8 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
             RemoveExtensionFeature(extensions.vertex_input_dynamic_state, features.vertex_input_dynamic_state, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
         }
     }
-    if (features.shader_float16_int8.shaderFloat16 && is_intel_windows)
+    if (features.shader_float16_int8.shaderFloat16 && HasBrokenFloat16Math(driver_id, nvidia_arch))
     {
-        // Intel's compiler crashes when using fp16 on Astral Chain, disable it for the time being.
         LOG_WARNING(Render_Vulkan, "Intel has broken float16 math");
         features.shader_float16_int8.shaderFloat16 = false;
     }
@@ -746,7 +783,7 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
     }
     else if (extensions.push_descriptor && is_nvidia)
     {
-        const auto arch = GetNvidiaArch();
+        const NvidiaArchitecture arch = GetNvidiaArch();
         if (arch <= NvidiaArchitecture::Arch_Pascal)
         {
             LOG_WARNING(Render_Vulkan, "Pascal and older architectures have broken VK_KHR_push_descriptor");
@@ -788,7 +825,7 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
 
     // MoltenVK's large Metal argument-buffer limits apply only to layouts/pools
     // created with UPDATE_AFTER_BIND. Keep the ordinary (including push) limits intact.
-    const auto& indexing = properties.descriptor_indexing;
+    const VkPhysicalDeviceDescriptorIndexingProperties& indexing = properties.descriptor_indexing;
     update_after_bind_descriptor_sets =
         is_mvk && indexing.maxPerStageDescriptorUpdateAfterBindSamplers >
                       properties.properties.limits.maxPerStageDescriptorSamplers;
@@ -831,7 +868,8 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
     functions.vkGetDeviceProcAddr = dld.vkGetDeviceProcAddr;
 
     const VmaAllocatorCreateInfo allocator_info = {
-        .flags = VMA_ALLOCATOR_CREATE_EXTERNALLY_SYNCHRONIZED_BIT,
+        // VMA keeps its own locks: buffers and images are not all created on one thread
+        .flags = 0,
         .physicalDevice = physical,
         .device = *logical,
         .preferredLargeHeapBlockSize = 0,
@@ -905,7 +943,12 @@ void Device::ReportLoss() const
         return;
     }
     LOG_CRITICAL(Render_Vulkan, "Device loss occurred!");
-    if (g_notify != nullptr)
+    if (g_settings != nullptr)
+    {
+        g_settings->SetInt(NXCoreSetting::GpuInitializationState,
+                           static_cast<int32_t>(GpuInitializationState::DeviceLost));
+    }
+    else if (g_notify != nullptr)
     {
         g_notify->DisplayError("The GPU stopped responding, so the game can no longer be shown. Stop the emulation and start the game again.", "Graphics error");
     }
@@ -962,13 +1005,13 @@ bool Device::ComputeIsOptimalAstcSupported() const
     {
         return false;
     }
-    const auto format_feature_usage{
+    const VkFormatFeatureFlags format_feature_usage{
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT |
         VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
         VK_FORMAT_FEATURE_TRANSFER_DST_BIT};
-    for (const auto format : astc_formats)
+    for (const VkFormat format : astc_formats)
     {
-        const auto physical_format_properties{physical.GetFormatProperties(format)};
+        const VkFormatProperties physical_format_properties{physical.GetFormatProperties(format)};
         if ((physical_format_properties.optimalTilingFeatures & format_feature_usage) == 0)
         {
             return false;
@@ -981,22 +1024,19 @@ bool Device::TestDepthStencilBlits(VkFormat format) const
 {
     static constexpr VkFormatFeatureFlags required_features =
         VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
-    const auto test_features = [](VkFormatProperties props) {
-        return (props.optimalTilingFeatures & required_features) == required_features;
-    };
-    return test_features(format_properties.at(format));
+    return (format_properties.at(format).optimalTilingFeatures & required_features) == required_features;
 }
 
 bool Device::IsFormatSupported(VkFormat wanted_format, VkFormatFeatureFlags wanted_usage,
                                FormatType format_type) const
 {
-    const auto it = format_properties.find(wanted_format);
+    const std::unordered_map<VkFormat, VkFormatProperties>::const_iterator it = format_properties.find(wanted_format);
     if (it == format_properties.end())
     {
         UNIMPLEMENTED_MSG("Unimplemented format query={}", wanted_format);
         return true;
     }
-    const auto supported_usage = GetFormatFeatures(it->second, format_type);
+    const VkFormatFeatureFlags supported_usage = GetFormatFeatures(it->second, format_type);
     return (supported_usage & wanted_usage) == wanted_usage;
 }
 
@@ -1057,9 +1097,9 @@ std::string Device::GetDriverName() const
 
 bool Device::ShouldBoostClocks() const
 {
-    const auto driver_id = properties.driver.driverID;
-    const auto vendor_id = properties.properties.vendorID;
-    const auto device_id = properties.properties.deviceID;
+    const VkDriverId driver_id = properties.driver.driverID;
+    const uint32_t vendor_id = properties.properties.vendorID;
+    const uint32_t device_id = properties.properties.deviceID;
 
     const bool validated_driver =
         driver_id == VK_DRIVER_ID_AMD_PROPRIETARY || driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE ||
@@ -1103,8 +1143,7 @@ bool Device::GetSuitability(bool requires_swapchain)
     // Minimum of API version 1.1 is required. (This is well-supported.)
     ASSERT(instance_version >= VK_API_VERSION_1_1);
 
-    // Get available extensions.
-    auto extension_properties = physical.EnumerateDeviceExtensionProperties();
+    std::vector<VkExtensionProperties> extension_properties = physical.EnumerateDeviceExtensionProperties();
 
     // Get the set of supported extensions.
     supported_extensions.clear();
@@ -1140,6 +1179,7 @@ bool Device::GetSuitability(bool requires_swapchain)
 
     FOR_EACH_VK_FEATURE_EXT(FEATURE_EXTENSION);
     FOR_EACH_VK_EXTENSION(EXTENSION);
+    FOR_EACH_VK_PLATFORM_EXTENSION(EXTENSION);
 
 #undef FEATURE_EXTENSION
 #undef EXTENSION
@@ -1475,8 +1515,8 @@ void Device::CollectPhysicalMemoryInfo()
     // Calculate limits using memory budget
     VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
     budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
-    const auto mem_info = physical.GetMemoryProperties(extensions.memory_budget ? &budget : nullptr);
-    const auto & mem_properties = mem_info.memoryProperties;
+    const VkPhysicalDeviceMemoryProperties2 mem_info = physical.GetMemoryProperties(extensions.memory_budget ? &budget : nullptr);
+    const VkPhysicalDeviceMemoryProperties & mem_properties = mem_info.memoryProperties;
     const size_t num_properties = mem_properties.memoryHeapCount;
     device_access_memory = 0;
     u64 device_initial_usage = 0;
@@ -1522,10 +1562,15 @@ void Device::CollectPhysicalMemoryInfo()
     if (GetDriverID() == VK_DRIVER_ID_MOLTENVK && extensions.memory_budget)
     {
         // Apple GPUs share system memory: use the Metal working set rather than the 4 GiB
-        // above, keeping headroom for the system and at most half of it.
+        // above, keeping headroom for the system and capping to avoid runaway VRAM growth
+        // in dynamic-resolution titles before TextureCache GC activates.
+        const u64 scale = std::max<u64>(1, videoSettings.resolution_info.ScaleUp(1));
+        const u64 mode_cap = videoSettings.vram_usage_mode == VramUsageMode::Aggressive
+                                 ? (8_GiB + 1_GiB * scale)
+                                 : (6_GiB + 1_GiB * scale);
         const u64 reserve = std::clamp<u64>(heap_budget / 8, 2_GiB, 4_GiB);
         const u64 free_budget = available_memory > static_cast<s64>(reserve) ? static_cast<u64>(available_memory) - reserve : 0;
-        device_access_memory = std::max(device_access_memory, std::min(free_budget, heap_budget / 2));
+        device_access_memory = std::min(mode_cap, std::max(device_access_memory, std::min(free_budget, heap_budget / 2)));
     }
 }
 
@@ -1535,7 +1580,7 @@ void Device::CollectToolingInfo()
     {
         return;
     }
-    auto tools{physical.GetPhysicalDeviceToolProperties()};
+    std::vector<VkPhysicalDeviceToolProperties> tools{physical.GetPhysicalDeviceToolProperties()};
     for (const VkPhysicalDeviceToolProperties & tool : tools)
     {
         const std::string_view name = tool.name;
@@ -1555,7 +1600,7 @@ std::vector<VkDeviceQueueCreateInfo> Device::GetDeviceQueueCreateInfos() const
 
     for (const u32 queue_family : unique_queue_families)
     {
-        auto & ci = queue_cis.emplace_back(VkDeviceQueueCreateInfo{
+        VkDeviceQueueCreateInfo & ci = queue_cis.emplace_back(VkDeviceQueueCreateInfo{
             .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
             .pNext = nullptr,
             .flags = 0,

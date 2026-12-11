@@ -72,7 +72,7 @@ VK_DEFINE_HANDLE(VmaAllocator)
     EXTENSION(EXT, CONDITIONAL_RENDERING, conditional_rendering)                                   \
     EXTENSION(EXT, CONSERVATIVE_RASTERIZATION, conservative_rasterization)                         \
     EXTENSION(EXT, DEPTH_RANGE_UNRESTRICTED, depth_range_unrestricted)                             \
-    EXTENSION(EXT, MEMORY_BUDGET, memory_budget)                                                   \
+    EXTENSION(EXT, MEMORY_BUDGET, memory_budget)                                                       EXTENSION(EXT, EXTERNAL_MEMORY_HOST, external_memory_host)                                     \
     EXTENSION(EXT, ROBUSTNESS_2, robustness_2)                                                     \
     EXTENSION(EXT, SAMPLER_FILTER_MINMAX, sampler_filter_minmax)                                   \
     EXTENSION(EXT, SHADER_STENCIL_EXPORT, shader_stencil_export)                                   \
@@ -92,6 +92,14 @@ VK_DEFINE_HANDLE(VmaAllocator)
     EXTENSION(NV, GEOMETRY_SHADER_PASSTHROUGH, geometry_shader_passthrough)                        \
     EXTENSION(NV, VIEWPORT_ARRAY2, viewport_array2)                                                \
     EXTENSION(NV, VIEWPORT_SWIZZLE, viewport_swizzle)
+
+// Extensions that only exist on some platforms.
+#ifdef __APPLE__
+// Lets the Metal renderer share its device and frames with the Vulkan display.
+#define FOR_EACH_VK_PLATFORM_EXTENSION(EXTENSION) EXTENSION(EXT, METAL_OBJECTS, metal_objects)
+#else
+#define FOR_EACH_VK_PLATFORM_EXTENSION(EXTENSION)
+#endif
 
 // Define extensions which must be supported.
 #define FOR_EACH_VK_MANDATORY_EXTENSION(EXTENSION_NAME)                                            \
@@ -194,6 +202,13 @@ enum class NvidiaArchitecture {
     Arch_AmpereOrNewer,
 };
 
+/// Reads the Nvidia architecture of a physical device from its extensions and properties.
+NvidiaArchitecture DetectNvidiaArchitecture(vk::PhysicalDevice physical);
+
+/// True when the driver reports float16 support but its float16 math is broken, so the
+/// renderer disables it.
+bool HasBrokenFloat16Math(VkDriverId driver_id, NvidiaArchitecture nvidia_arch);
+
 /// Handles data specific to a physical device.
 class Device {
 public:
@@ -286,7 +301,7 @@ public:
 
     bool SupportsDepthStencilResolve(VkImageAspectFlags aspect) const
     {
-        const auto & caps = properties.depth_stencil_resolve;
+        const VkPhysicalDeviceDepthStencilResolveProperties & caps = properties.depth_stencil_resolve;
         return instance_version >= VK_API_VERSION_1_2 && dld.vkCreateRenderPass2 &&
                ((aspect & VK_IMAGE_ASPECT_DEPTH_BIT) == 0 ||
                 (caps.supportedDepthResolveModes & VK_RESOLVE_MODE_SAMPLE_ZERO_BIT)) &&
@@ -318,6 +333,10 @@ public:
     }
 
     bool ShouldBoostClocks() const;
+
+    float GetTimestampPeriod() const {
+        return properties.properties.limits.timestampPeriod;
+    }
 
     /// Returns uniform buffer alignment requirement.
     VkDeviceSize GetUniformBufferAlignment() const {
@@ -402,6 +421,14 @@ public:
         return features.shader_float16_int8.shaderInt8;
     }
 
+    bool IsStorageBuffer8BitSupported() const {
+        return features.bit8_storage.storageBuffer8BitAccess != VK_FALSE;
+    }
+
+    bool IsStorageBuffer16BitSupported() const {
+        return features.bit16_storage.storageBuffer16BitAccess != VK_FALSE;
+    }
+
     /// Returns true if the device supports binding multisample images as storage images.
     bool IsStorageImageMultisampleSupported() const {
         return features.features.shaderStorageImageMultisample;
@@ -464,7 +491,7 @@ public:
 
     /// Single-stage upper bound; the complete pipeline layout checks actual resource usage.
     u32 MaxBindlessDescriptorsPerStage() const {
-        const auto& limits = DescriptorSetLimits();
+        const VkPhysicalDeviceLimits& limits = DescriptorSetLimits();
         return std::min({limits.maxPerStageDescriptorSampledImages,
                          limits.maxPerStageDescriptorSamplers, limits.maxDescriptorSetSampledImages,
                          limits.maxDescriptorSetSamplers, limits.maxPerStageResources});
@@ -647,6 +674,13 @@ public:
         return extensions.subgroup_size_control;
     }
 
+#ifdef __APPLE__
+    /// Returns true if the device supports VK_EXT_metal_objects.
+    bool IsExtMetalObjectsSupported() const {
+        return extensions.metal_objects;
+    }
+#endif
+
     /// Returns true if the device supports VK_EXT_transform_feedback.
     bool IsExtTransformFeedbackSupported() const {
         return extensions.transform_feedback;
@@ -793,6 +827,10 @@ public:
         return extensions.memory_budget;
     }
 
+    bool IsExtExternalMemoryHostSupported() const {
+        return extensions.external_memory_host;
+    }
+
     u64 GetDeviceMemoryUsage() const;
 
     u32 GetSetsPerPool() const {
@@ -935,6 +973,7 @@ private:
         FOR_EACH_VK_FEATURE_1_3(FEATURE);
         FOR_EACH_VK_FEATURE_EXT(FEATURE);
         FOR_EACH_VK_EXTENSION(EXTENSION);
+        FOR_EACH_VK_PLATFORM_EXTENSION(EXTENSION);
 
 #undef EXTENSION
 #undef FEATURE

@@ -11,6 +11,7 @@
 #include "core/file_sys/submission_package.h"
 #include "core/loader/loose_romfs_paths.h"
 #include "core/loader/loader.h"
+#include "core/loader/nx.h"
 #include "nxemu-os/os_settings_identifiers.h"
 #include <nxemu-core/settings/identifiers.h>
 #include <algorithm>
@@ -42,7 +43,7 @@ std::string GetLowerExtension(const std::string & path)
 
 bool IsGameExtension(const std::string & ext)
 {
-    return ext == "dxci" || ext == "dnsp" || ext == "xci" || ext == "nsp" || ext == "nro";
+    return ext == "dxci" || ext == "dnsp" || ext == "xci" || ext == "nsp" || ext == "nx" || ext == "nro";
 }
 
 bool IsAddOnExtension(const std::string & ext)
@@ -123,7 +124,7 @@ uint64_t LooseSidecarFingerprint(const std::filesystem::path & main_path)
             dir, std::filesystem::directory_options::skip_permission_denied, ec};
         for (const std::filesystem::directory_iterator end; !ec && it != end; it.increment(ec))
         {
-            const auto & entry = *it;
+            const std::filesystem::directory_entry & entry = *it;
             const std::string name = Common::FS::PathToUTF8String(entry.path().filename());
             const std::string ext = GetLowerExtension(name);
             const bool metadata = name == "main.npdm" || ext == "nacp" ||
@@ -138,12 +139,12 @@ uint64_t LooseSidecarFingerprint(const std::filesystem::path & main_path)
             {
                 continue;
             }
-            const auto size = entry.file_size(stat_error);
+            const uintmax_t size = entry.file_size(stat_error);
             if (stat_error)
             {
                 continue;
             }
-            const auto modified = entry.last_write_time(stat_error);
+            const std::filesystem::file_time_type modified = entry.last_write_time(stat_error);
             if (stat_error)
             {
                 continue;
@@ -154,7 +155,7 @@ uint64_t LooseSidecarFingerprint(const std::filesystem::path & main_path)
         // directory_iterator order is unspecified. A stable fingerprint avoids
         // unnecessary reparses when files are enumerated in another order.
         std::ranges::sort(entries, {}, &MetadataStamp::name);
-        for (const auto & entry : entries)
+        for (const MetadataStamp & entry : entries)
         {
             fingerprint.Add(entry.name);
             fingerprint.Add(entry.size);
@@ -402,6 +403,12 @@ public:
             std::memcpy(buffer, m_metadata->programIds.data(), required * sizeof(uint64_t));
         }
         return LoaderResultStatus::Success;
+    }
+
+    LoaderResultStatus ReadOriginalIcon(uint8_t * buffer, uint32_t * bufferSize) override
+    {
+        IRomInfo * romInfo = RealRomInfo();
+        return romInfo != nullptr ? romInfo->ReadOriginalIcon(buffer, bufferSize) : LoaderResultStatus::ErrorNoIcon;
     }
 
     LoaderResultStatus ReadBanner(uint8_t * buffer, uint32_t * bufferSize) override
@@ -724,6 +731,57 @@ GameListCache::~GameListCache()
 {
 }
 
+IRomInfo * GameListCache::Lookup(const std::string & path)
+{
+    // A full scan holds its cache lock while reading games. In that case use
+    // the last snapshot on disk so the launch can proceed independently.
+    std::unique_lock<std::mutex> lock(m_scanMutex, std::try_to_lock);
+    GameListCache snapshot(m_systemloader);
+    GameListCache & cache = lock.owns_lock() ? *this : snapshot;
+    if (!cache.m_loaded)
+    {
+        cache.Load();
+        cache.m_loaded = true;
+    }
+
+    const std::string normalized = Common::FS::NormalizeLocalPath(path);
+    GameFiles::iterator game = cache.m_gameFiles.find(path);
+    if (game == cache.m_gameFiles.end())
+    {
+        game = std::find_if(cache.m_gameFiles.begin(), cache.m_gameFiles.end(), [&normalized](const auto & entry) {
+            return Common::FS::NormalizeLocalPath(entry.first) == normalized;
+        });
+    }
+    if (game == cache.m_gameFiles.end() || game->second.programs.empty())
+    {
+        return nullptr;
+    }
+
+    const std::filesystem::path file{Common::FS::ToU8String(normalized)};
+    std::error_code error;
+    FileStamp stamp;
+    stamp.size = std::filesystem::file_size(file, error);
+    if (error)
+    {
+        return nullptr;
+    }
+    stamp.modifiedTime = std::filesystem::last_write_time(file, error).time_since_epoch().count();
+    if (error)
+    {
+        return nullptr;
+    }
+    if (Loader::LooseFS::IsExeFSMain(file))
+    {
+        stamp.modifiedTime ^= static_cast<int64_t>(LooseSidecarFingerprint(file));
+    }
+    if (!(game->second.stamp == stamp))
+    {
+        return nullptr;
+    }
+
+    return new CachedRomInfo(m_systemloader, path, EffectiveMetadata(game->second.programs.front()));
+}
+
 bool GameListCache::Scan(const std::vector<GameDirectory> & gameDirs, IGameListScanCallback & callback)
 {
     std::lock_guard<std::mutex> lock(m_scanMutex);
@@ -847,7 +905,7 @@ bool GameListCache::FinishScan(bool complete, IGameListScanCallback & callback)
             }
             for (ProgramRecord & program : game.second.programs)
             {
-                if (RefreshUpdate(program, gameDirIndex))
+                if (RefreshUpdate(game.first, program, gameDirIndex))
                 {
                     m_dirty = true;
                     ReportProgram(game.first, program, true, callback);
@@ -1064,6 +1122,25 @@ void GameListCache::ParseGameFile(const std::string & path, GameFileRecord & rec
     if (IsGameExtension(ext) || (!IsAddOnExtension(ext) && Loader::LooseFS::IsExeFSMain(std::filesystem::path{Common::FS::ToU8String(path)})))
     {
         FileSys::VirtualFile file = m_systemloader.GetFilesystem()->OpenFile(path, VirtualFileOpenMode::Read);
+        // The catalog reads a one-game NX without opening a session. Other
+        // archives (several games, ambiguous snapshots) go through the loader.
+        if (std::optional<Loader::AppLoader_NX::CatalogMetadata> catalog = ext == "nx" ? Loader::AppLoader_NX::ReadCatalogMetadata(file) : std::nullopt)
+        {
+            record.isGame = true;
+            CachedGameMetadata & metadata = record.programs.emplace_back().base;
+            metadata.fileType = LoaderFileType::NX;
+            metadata.programId = catalog->program;
+            metadata.programIds = std::move(catalog->programs);
+            metadata.title = std::move(catalog->title);
+            metadata.icon = std::move(catalog->icon);
+            metadata.displayVersion = std::move(catalog->version);
+            metadata.developer = std::move(catalog->publisher);
+            metadata.programIdStatus = metadata.programIdsStatus = LoaderResultStatus::Success;
+            metadata.titleStatus = metadata.title.empty() ? LoaderResultStatus::ErrorNoControl : LoaderResultStatus::Success;
+            metadata.iconStatus = metadata.icon.empty() ? LoaderResultStatus::ErrorNoIcon : LoaderResultStatus::Success;
+            metadata.versionStatus = LoaderResultStatus::Success;
+            return;
+        }
         std::shared_ptr<Loader::AppLoader> loader = file ? Loader::GetLoader(m_systemloader, file, 0, 0) : nullptr;
         const LoaderFileType fileType = loader ? loader->GetFileType() : LoaderFileType::Error;
         if (fileType != LoaderFileType::Unknown && fileType != LoaderFileType::Error)
@@ -1122,9 +1199,9 @@ GameListCache::AddOnEntries GameListCache::ReadAddOnEntries(const std::string & 
         }
         UpdateVersionMap versions;
         CollectUpdateVersions(nsp, versions);
-        for (const auto & title : nsp.GetNCAs())
+        for (const FileSys::NSP::NcaCollection::value_type & title : nsp.GetNCAs())
         {
-            for (const auto & content : title.second)
+            for (const FileSys::NSP::TitleNcaMap::value_type & content : title.second)
             {
                 const LoaderTitleType titleType = content.first.first;
                 if (titleType != LoaderTitleType::Update && titleType != LoaderTitleType::AOC)
@@ -1183,7 +1260,7 @@ GameListCache::AddOnEntries GameListCache::ReadAddOnEntries(const std::string & 
     return entries;
 }
 
-bool GameListCache::RefreshUpdate(ProgramRecord & program, const UpdateIndex & updateIndex) const
+bool GameListCache::RefreshUpdate(const std::string & path, ProgramRecord & program, const UpdateIndex & updateIndex) const
 {
     const uint64_t programId = program.base.programIdStatus == LoaderResultStatus::Success ? program.base.programId : 0;
     const uint64_t updateTitleId = FileSys::GetUpdateTitleID(programId);
@@ -1192,9 +1269,11 @@ bool GameListCache::RefreshUpdate(ProgramRecord & program, const UpdateIndex & u
     const std::vector<std::string> & disabled = disabledItr != m_disabledAddOns.end() ? disabledItr->second : noneDisabled;
 
     const UpdateCandidate * best = nullptr;
-    if (programId != 0)
+    // An NX chooses between the updates inside the archive.
+    const bool isNx = program.base.fileType == LoaderFileType::NX && programId != 0;
+    if (!isNx && programId != 0)
     {
-        const auto range = updateIndex.equal_range(updateTitleId);
+        const std::pair<UpdateIndex::const_iterator, UpdateIndex::const_iterator> range = updateIndex.equal_range(updateTitleId);
         for (UpdateIndex::const_iterator itr = range.first; itr != range.second; ++itr)
         {
             if (IsUpdateDisabled(disabled, itr->second.version))
@@ -1216,6 +1295,20 @@ bool GameListCache::RefreshUpdate(ProgramRecord & program, const UpdateIndex & u
         fingerprint.Add((uint64_t)best->stamp.modifiedTime);
         fingerprint.Add(best->version);
     }
+    // The catalog of an NX gives the version of its latest update. When the player turned
+    // updates off, the version shown must be the one the game starts with.
+    bool nxUpdateDisabled = false;
+    if (isNx)
+    {
+        for (const std::string & name : disabled)
+        {
+            if (name == "Update" || name.rfind("Update@", 0) == 0)
+            {
+                fingerprint.Add(name);
+                nxUpdateDisabled = true;
+            }
+        }
+    }
     if (program.updateValid && program.updateFingerprint == fingerprint.Value())
     {
         return false;
@@ -1227,6 +1320,20 @@ bool GameListCache::RefreshUpdate(ProgramRecord & program, const UpdateIndex & u
     if (best != nullptr)
     {
         ReadUpdateMetadata(*best, updateTitleId, program);
+    }
+    else if (isNx && (nxUpdateDisabled || program.updateValid))
+    {
+        FileSys::VirtualFile file = m_systemloader.GetFilesystem()->OpenFile(path, VirtualFileOpenMode::Read);
+        std::shared_ptr<Loader::AppLoader> loader = file ? Loader::GetLoader(m_systemloader, file, programId, 0) : nullptr;
+        if (loader && loader->GetFileType() == LoaderFileType::NX)
+        {
+            CachedGameMetadata selected;
+            ReadLoaderMetadata(*loader, selected);
+            if (selected.versionStatus == LoaderResultStatus::Success)
+            {
+                program.updateVersion = selected.displayVersion;
+            }
+        }
     }
     program.updateValid = true;
     program.updateFingerprint = fingerprint.Value();
@@ -1286,7 +1393,7 @@ void GameListCache::ReportGame(const std::string & path, GameFileRecord & record
     }
 }
 
-void GameListCache::ReportProgram(const std::string & path, ProgramRecord & program, bool changed, IGameListScanCallback & callback)
+const std::shared_ptr<const CachedGameMetadata> & GameListCache::EffectiveMetadata(ProgramRecord & program)
 {
     if (!program.effective)
     {
@@ -1308,17 +1415,28 @@ void GameListCache::ReportProgram(const std::string & path, ProgramRecord & prog
         }
         program.effective = std::move(effective);
     }
-    callback.GameFound(path.c_str(), new CachedRomInfo(m_systemloader, path, program.effective), changed);
+    return program.effective;
+}
+
+void GameListCache::ReportProgram(const std::string & path, ProgramRecord & program, bool changed, IGameListScanCallback & callback)
+{
+    callback.GameFound(path.c_str(), new CachedRomInfo(m_systemloader, path, EffectiveMetadata(program)), changed);
 }
 
 void GameListCache::Load()
 {
-    std::ifstream stream(CacheFilePath(), std::ios::binary);
-    if (!stream)
+    std::ifstream stream(CacheFilePath(), std::ios::binary | std::ios::ate);
+    const std::streamoff size = stream.tellg();
+    if (size <= 0)
     {
         return;
     }
-    const std::vector<uint8_t> data((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    std::vector<uint8_t> data(static_cast<size_t>(size));
+    stream.seekg(0);
+    if (!stream.read(reinterpret_cast<char *>(data.data()), size))
+    {
+        return;
+    }
 
     CacheReader reader(data);
     if (reader.U32() != CacheMagic || reader.U32() != CacheVersion)

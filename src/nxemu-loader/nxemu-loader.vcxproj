@@ -27,6 +27,8 @@
     <TargetName>nxemu-loader</TargetName>
     <TargetName Condition="'$(Configuration)'=='Debug'">nxemu-loader_d</TargetName>
     <OutDir>$(SolutionDir)modules\$(Platform)\loader\</OutDir>
+    <OutDir Condition="'$(NxLoaderOutputDir)'!=''">$(NxLoaderOutputDir)</OutDir>
+    <IntDir Condition="'$(NxLoaderIntDir)'!=''">$(NxLoaderIntDir)</IntDir>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <Link>
@@ -45,7 +47,7 @@
       <Command>copy /Y "$(NxEmuOpenSSLDir)\lib\libcrypto.dll" "$(SolutionDir)bin\$(Platform)\$(Configuration)\libcrypto-4-x64.dll"</Command>
     </PostBuildEvent>
     <ClCompile>
-      <AdditionalIncludeDirectories>$(NxEmuOpenSSLDir)\include;$(SolutionDir)external\boost;$(SolutionDir)external\fmt\include;$(SolutionDir)src\3rd_party\nx_tzdb\include;$(SolutionDir)external\zlib;$(SolutionDir)external\zlib\contrib\minizip;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(NxEmuOpenSSLDir)\include;$(SolutionDir)external\zstd\lib;$(SolutionDir)external\boost;$(SolutionDir)external\fmt\include;$(SolutionDir)src\3rd_party\nx_tzdb\include;$(SolutionDir)external\zlib;$(SolutionDir)external\zlib\contrib\minizip;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -107,6 +109,7 @@
     <ClInclude Include="core\file_sys\system_archive\data\font_korean.h" />
     <ClInclude Include="core\file_sys\system_archive\data\font_nintendo_extended.h" />
     <ClInclude Include="core\file_sys\system_archive\data\font_standard.h" />
+    <ClInclude Include="core\file_sys\system_archive\data\mii_model_data.h" />
     <ClInclude Include="core\file_sys\system_archive\mii_model.h" />
     <ClInclude Include="core\file_sys\system_archive\ng_word.h" />
     <ClInclude Include="core\file_sys\system_archive\shared_font.h" />
@@ -136,6 +139,7 @@
     <ClInclude Include="core\hle\service\set\settings_server.h" />
     <ClInclude Include="core\hle\service\set\settings_types.h" />
     <ClInclude Include="core\loader\deconstructed_rom_directory.h" />
+    <ClInclude Include="core\loader\hle_zstd_patcher.h" />
     <ClInclude Include="core\loader\loader.h" />
     <ClInclude Include="core\loader\loose_romfs_paths.h" />
     <ClInclude Include="core\loader\nca.h" />
@@ -191,6 +195,7 @@
     <ClCompile Include="core\file_sys\system_archive\data\font_korean.cpp" />
     <ClCompile Include="core\file_sys\system_archive\data\font_nintendo_extended.cpp" />
     <ClCompile Include="core\file_sys\system_archive\data\font_standard.cpp" />
+    <ClCompile Include="core\file_sys\system_archive\data\mii_model_data.cpp" />
     <ClCompile Include="core\file_sys\system_archive\mii_model.cpp" />
     <ClCompile Include="core\file_sys\system_archive\ng_word.cpp" />
     <ClCompile Include="core\file_sys\system_archive\shared_font.cpp" />
@@ -213,7 +218,10 @@
     <ClCompile Include="core\hle\service\ns\platform_service_manager.cpp" />
     <ClCompile Include="core\hle\service\set\settings_server.cpp" />
     <ClCompile Include="core\loader\deconstructed_rom_directory.cpp" />
+    <ClCompile Include="core\loader\hle_zstd_patcher.cpp" />
     <ClCompile Include="core\loader\loader.cpp" />
+    <ClCompile Include="core\loader\nx.cpp" />
+    <ClCompile Include="core\file_sys\vfs\vfs_nx.cpp" />
     <ClCompile Include="core\loader\nca.cpp" />
     <ClCompile Include="core\loader\nro.cpp" />
     <ClCompile Include="core\loader\nso.cpp" />
@@ -228,6 +236,9 @@
     <ClCompile Include="system_loader.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\external\zstd.vcxproj">
+      <Project>{808d773c-086c-4e17-a195-b4af30eee86e}</Project>
+    </ProjectReference>
     <ProjectReference Include="..\..\external\zlib.vcxproj">
       <Project>{7a8b5c3d-4e5f-4012-9a3b-8c7d6e5f4a3b}</Project>
     </ProjectReference>

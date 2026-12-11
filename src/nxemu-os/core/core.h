@@ -111,10 +111,6 @@ namespace Tools {
 class RenderdocAPI;
 }
 
-namespace InputCommon {
-class InputSubsystem;
-}
-
 namespace Core {
 
 class CpuManager;
@@ -162,7 +158,6 @@ public:
      * This function will initialize core functionality used for system emulation
      */
     void Initialize();
-    void InitializeInput();
 
     /**
      * Run the OS and Application
@@ -316,8 +311,6 @@ public:
     /// The frame step patch sets read (core/frame_step.h)
     [[nodiscard]] Core::FrameStep & FrameStep();
 
-    std::shared_ptr<InputCommon::InputSubsystem> & InputSubsystem() const;
-
     [[nodiscard]] u64 GetApplicationProcessProgramID() const;
 
     /// Gets the name of the current game
@@ -335,7 +328,11 @@ public:
 
     void AddGlueRegistrationForProcess(Kernel::KProcess & process, uint32_t version, StorageId baseGameStorageId, StorageId updateStorageId, uint8_t * nacpData, uint32_t nacpDataLen);
 
-    void RegisterCheatList(const std::vector<Memory::CheatEntry> & list, const std::array<u8, 0x20> & build_id, u64 main_region_begin, u64 main_region_size);
+    bool RegisterCheatList(u64 process_id, std::vector<Memory::CheatEntry> list,
+                           const std::array<u8, 0x20> & build_id, u64 main_address, u64 main_size);
+    void StartCheats();
+    void VisitCheats(CheatEntryVisitor visitor, void * context);
+    bool SetCheatEnabled(u32 id, bool enabled);
 
     void SetFrontendAppletSet(Service::AM::Frontend::FrontendAppletSet && set);
 

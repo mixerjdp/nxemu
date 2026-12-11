@@ -129,6 +129,20 @@ public:
         return mask != spv::ImageOperandsMask{} ? std::make_optional(mask) : std::nullopt;
     }
 
+    /// The mask followed by the operands, as plain words. Sirit's OpImageSparseGather and
+    /// OpImageSparseDrefGather reserve one word less than they write when given a mask: the last
+    /// operand lands past the stream's end and the next reservation zeroes it, which leaves an
+    /// invalid module. Passed as the first operand, the mask is counted, and the words written are
+    /// the same.
+    boost::container::static_vector<Id, 5> MaskAndOperands() const {
+        boost::container::static_vector<Id, 5> words;
+        if (mask != spv::ImageOperandsMask{}) {
+            words.push_back(Id{static_cast<u32>(mask)});
+        }
+        words.insert(words.end(), operands.begin(), operands.end());
+        return words;
+    }
+
     spv::ImageOperandsMask Mask() const noexcept {
         return mask;
     }
@@ -292,7 +306,7 @@ Id TextureImage(EmitContext& ctx, IR::TextureInstInfo info, const IR::Value& ind
         if (!ctx.profile.support_uniform_texel_buffer_array_nonuniform_indexing) {
             throw NotImplementedException("Nonuniform texel buffer indexing is unsupported by the host");
         }
-        const auto& def = ctx.texture_buffers.at(info.descriptor_index);
+        const TextureBufferDefinition& def = ctx.texture_buffers.at(info.descriptor_index);
         const Id array_index{ctx.Def(index)};
         Id element{array_index};
         if (ctx.profile.texel_buffer_size_view) {
@@ -312,7 +326,7 @@ Id TextureImage(EmitContext& ctx, IR::TextureInstInfo info, const IR::Value& ind
         return image;
     }
     if (info.type != TextureType::Buffer && ctx.textures.at(info.descriptor_index).count > 1) {
-        const auto& def = ctx.textures.at(info.descriptor_index);
+        const TextureDefinition& def = ctx.textures.at(info.descriptor_index);
         const Id image{ctx.OpImage(def.image_type, Texture(ctx, info, index))};
         if (!index.IsImmediate() && ctx.nonuniform_sampled_ids.insert(image.value).second) {
             ctx.Decorate(image, spv::Decoration::NonUniform);
@@ -389,7 +403,7 @@ bool IsTextureMsaa(EmitContext& ctx, const IR::TextureInstInfo& info) {
 }
 
 Id Decorate(EmitContext& ctx, IR::Inst* inst, Id sample) {
-    const auto info{inst->Flags<IR::TextureInstInfo>()};
+    const IR::TextureInstInfo info{inst->Flags<IR::TextureInstInfo>()};
     if (info.relaxed_precision != 0) {
         ctx.Decorate(sample, spv::Decoration::RelaxedPrecision);
     }
@@ -458,7 +472,7 @@ Id IsScaled(EmitContext& ctx, const IR::Value& index, Id member_index, u32 base_
     const Id push_constant_u32{ctx.TypePointer(spv::StorageClass::PushConstant, ctx.U32[1])};
     Id bit{};
     if (index.IsImmediate()) {
-        // Use BitwiseAnd instead of BitfieldExtract for better codegen on Nvidia OpenGL.
+        // Use BitwiseAnd instead of BitfieldExtract for better codegen on Nvidia.
         // LOP32I.NZ is used to set the predicate rather than BFE+ISETP.
         const u32 index_value{index.U32() + base_index};
         const Id word_index{ctx.Const(index_value / 32)};
@@ -586,6 +600,10 @@ Id EmitBindlessImageQueryLod(EmitContext&) {
     throw LogicError("Unreachable instruction");
 }
 
+Id EmitBindlessImageQuerySamples(EmitContext&) {
+    throw LogicError("Unreachable instruction");
+}
+
 Id EmitBindlessImageGradient(EmitContext&) {
     throw LogicError("Unreachable instruction");
 }
@@ -634,6 +652,10 @@ Id EmitBoundImageQueryLod(EmitContext&) {
     throw LogicError("Unreachable instruction");
 }
 
+Id EmitBoundImageQuerySamples(EmitContext&) {
+    throw LogicError("Unreachable instruction");
+}
+
 Id EmitBoundImageGradient(EmitContext&) {
     throw LogicError("Unreachable instruction");
 }
@@ -648,7 +670,7 @@ Id EmitBoundImageWrite(EmitContext&) {
 
 Id EmitImageSampleImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords,
                               Id bias_lc, const IR::Value& offset) {
-    const auto info{inst->Flags<IR::TextureInstInfo>()};
+    const IR::TextureInstInfo info{inst->Flags<IR::TextureInstInfo>()};
     if (ctx.stage == Stage::Fragment) {
         const ImageOperands operands(ctx, info.has_bias != 0, false, info.has_lod_clamp != 0,
                                      bias_lc, offset);
@@ -671,7 +693,7 @@ Id EmitImageSampleImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value&
 
 Id EmitImageSampleExplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords,
                               Id lod, const IR::Value& offset) {
-    const auto info{inst->Flags<IR::TextureInstInfo>()};
+    const IR::TextureInstInfo info{inst->Flags<IR::TextureInstInfo>()};
     const ImageOperands operands(ctx, false, true, false, lod, offset);
     const Id texel{Emit(&EmitContext::OpImageSparseSampleExplicitLod,
                         &EmitContext::OpImageSampleExplicitLod, ctx, inst, ctx.F32[4],
@@ -681,7 +703,7 @@ Id EmitImageSampleExplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value&
 
 Id EmitImageSampleDrefImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value& index,
                                   Id coords, Id dref, Id bias_lc, const IR::Value& offset) {
-    const auto info{inst->Flags<IR::TextureInstInfo>()};
+    const IR::TextureInstInfo info{inst->Flags<IR::TextureInstInfo>()};
     if (ctx.stage == Stage::Fragment) {
         const ImageOperands operands(ctx, info.has_bias != 0, false, info.has_lod_clamp != 0,
                                      bias_lc, offset);
@@ -702,40 +724,92 @@ Id EmitImageSampleDrefImplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Va
 
 Id EmitImageSampleDrefExplicitLod(EmitContext& ctx, IR::Inst* inst, const IR::Value& index,
                                   Id coords, Id dref, Id lod, const IR::Value& offset) {
-    const auto info{inst->Flags<IR::TextureInstInfo>()};
+    const IR::TextureInstInfo info{inst->Flags<IR::TextureInstInfo>()};
     const ImageOperands operands(ctx, false, true, false, lod, offset);
     return Emit(&EmitContext::OpImageSparseSampleDrefExplicitLod,
                 &EmitContext::OpImageSampleDrefExplicitLod, ctx, inst, ctx.F32[1],
                 Texture(ctx, info, index), coords, dref, operands.Mask(), operands.Span());
 }
 
+bool IsDynamicPtp(IR::Inst* inst, const IR::Value& offset, const IR::Value& offset2) {
+    if (offset2.IsEmpty() || offset.IsEmpty() ||
+        inst->GetAssociatedPseudoOperation(IR::Opcode::GetSparseFromOp)) {
+        return false;
+    }
+    const auto constant{[](const IR::Value& value) {
+        return value.IsImmediate() || value.InstRecursive()->AreAllArgsImmediates();
+    }};
+    return !constant(offset) || !constant(offset2);
+}
+
+// Per-tap offsets the IR could not fold to constants (ConstOffsets must be constant): one gather
+// per tap with a runtime Offset, keeping the i0,j0 texel (w) of each footprint.
+template <typename GatherFn>
+Id GatherDynamicPtp(EmitContext& ctx, const IR::Value& offset, const IR::Value& offset2,
+                    GatherFn&& gather) {
+    const std::array packed{ctx.Def(offset), ctx.Def(offset2)};
+    std::array<Id, 4> texels;
+    for (u32 tap = 0; tap < 4; ++tap) {
+        const Id vector{packed[tap / 2]};
+        const u32 first{(tap % 2) * 2};
+        const Id x{ctx.OpBitcast(ctx.S32[1], ctx.OpCompositeExtract(ctx.U32[1], vector, first))};
+        const Id y{ctx.OpBitcast(ctx.S32[1], ctx.OpCompositeExtract(ctx.U32[1], vector, first + 1))};
+        const Id tap_offset{ctx.OpCompositeConstruct(ctx.S32[2], x, y)};
+        texels[tap] = ctx.OpCompositeExtract(ctx.F32[1], gather(tap_offset), 3U);
+    }
+    return ctx.OpCompositeConstruct(ctx.F32[4], std::span<const Id>{texels.data(), texels.size()});
+}
+
 Id EmitImageGather(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords,
                    const IR::Value& offset, const IR::Value& offset2) {
-    const auto info{inst->Flags<IR::TextureInstInfo>()};
-    const ImageOperands operands(ctx, offset, offset2);
+    const IR::TextureInstInfo info{inst->Flags<IR::TextureInstInfo>()};
     if (ctx.profile.need_gather_subpixel_offset) {
         coords = ImageGatherSubpixelOffset(ctx, info, TextureImage(ctx, info, index), coords);
     }
+    if (IsDynamicPtp(inst, offset, offset2)) {
+        const Id texture{Texture(ctx, info, index)};
+        const Id component{ctx.Const(info.gather_component)};
+        return GatherDynamicPtp(ctx, offset, offset2, [&](Id tap_offset) {
+            return Decorate(ctx, inst,
+                            ctx.OpImageGather(ctx.F32[4], texture, coords, component,
+                                              spv::ImageOperandsMask::Offset,
+                                              std::span<const Id>{&tap_offset, 1}));
+        });
+    }
+    const ImageOperands operands(ctx, offset, offset2);
+    const boost::container::static_vector<Id, 5> words{operands.MaskAndOperands()};
     return Emit(&EmitContext::OpImageSparseGather, &EmitContext::OpImageGather, ctx, inst,
                 ctx.F32[4], Texture(ctx, info, index), coords, ctx.Const(info.gather_component),
-                operands.MaskOptional(), operands.Span());
+                std::optional<spv::ImageOperandsMask>{},
+                std::span<const Id>{words.data(), words.size()});
 }
 
 Id EmitImageGatherDref(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords,
                        const IR::Value& offset, const IR::Value& offset2, Id dref) {
-    const auto info{inst->Flags<IR::TextureInstInfo>()};
-    const ImageOperands operands(ctx, offset, offset2);
+    const IR::TextureInstInfo info{inst->Flags<IR::TextureInstInfo>()};
     if (ctx.profile.need_gather_subpixel_offset) {
         coords = ImageGatherSubpixelOffset(ctx, info, TextureImage(ctx, info, index), coords);
     }
+    if (IsDynamicPtp(inst, offset, offset2)) {
+        const Id texture{Texture(ctx, info, index)};
+        return GatherDynamicPtp(ctx, offset, offset2, [&](Id tap_offset) {
+            return Decorate(ctx, inst,
+                            ctx.OpImageDrefGather(ctx.F32[4], texture, coords, dref,
+                                                  spv::ImageOperandsMask::Offset,
+                                                  std::span<const Id>{&tap_offset, 1}));
+        });
+    }
+    const ImageOperands operands(ctx, offset, offset2);
+    const boost::container::static_vector<Id, 5> words{operands.MaskAndOperands()};
     return Emit(&EmitContext::OpImageSparseDrefGather, &EmitContext::OpImageDrefGather, ctx, inst,
-                ctx.F32[4], Texture(ctx, info, index), coords, dref, operands.MaskOptional(),
-                operands.Span());
+                ctx.F32[4], Texture(ctx, info, index), coords, dref,
+                std::optional<spv::ImageOperandsMask>{},
+                std::span<const Id>{words.data(), words.size()});
 }
 
 Id EmitImageFetch(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords, Id offset,
                   Id lod, Id ms) {
-    const auto info{inst->Flags<IR::TextureInstInfo>()};
+    const IR::TextureInstInfo info{inst->Flags<IR::TextureInstInfo>()};
     AddOffsetToCoordinates(ctx, info, coords, offset);
     if (info.type == TextureType::Buffer) {
         lod = Id{};
@@ -763,12 +837,17 @@ Id EmitImageFetch(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id c
 
 Id EmitImageQueryDimensions(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id lod,
                             const IR::Value& skip_mips_val) {
-    const auto info{inst->Flags<IR::TextureInstInfo>()};
+    const IR::TextureInstInfo info{inst->Flags<IR::TextureInstInfo>()};
     const Id image{TextureImage(ctx, info, index)};
     const Id zero{ctx.u32_zero_value};
     const bool skip_mips{skip_mips_val.U1()};
-    const auto mips{[&] { return skip_mips ? zero : ctx.OpImageQueryLevels(ctx.U32[1], image); }};
     const bool is_msaa{IsTextureMsaa(ctx, info)};
+    // A multisampled image has one level, and SPIR-V does not allow querying it.
+    const auto mips{[&] {
+        return skip_mips ? zero
+               : is_msaa ? ctx.Const(1U)
+                         : ctx.OpImageQueryLevels(ctx.U32[1], image);
+    }};
     const bool uses_lod{!is_msaa && info.type != TextureType::Buffer};
     const auto query{[&](Id type) {
         return uses_lod ? ctx.OpImageQuerySizeLod(type, image, lod)
@@ -797,17 +876,26 @@ Id EmitImageQueryDimensions(EmitContext& ctx, IR::Inst* inst, const IR::Value& i
 }
 
 Id EmitImageQueryLod(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords) {
-    const auto info{inst->Flags<IR::TextureInstInfo>()};
+    const IR::TextureInstInfo info{inst->Flags<IR::TextureInstInfo>()};
     const Id zero{ctx.f32_zero_value};
     const Id sampler{Texture(ctx, info, index)};
     return ctx.OpCompositeConstruct(ctx.F32[4], ctx.OpImageQueryLod(ctx.F32[2], sampler, coords),
                                     zero, zero);
 }
 
+Id EmitImageQuerySamples(EmitContext& ctx, IR::Inst* inst, const IR::Value& index) {
+    const IR::TextureInstInfo info{inst->Flags<IR::TextureInstInfo>()};
+    // A texture only seen through single-sample accesses is bound without samples.
+    if (!IsTextureMsaa(ctx, info)) {
+        return ctx.Const(1U);
+    }
+    return ctx.OpImageQuerySamples(ctx.U32[1], TextureImage(ctx, info, index));
+}
+
 Id EmitImageGradient(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords,
                      Id derivatives, const IR::Value& offset, Id lod_clamp) {
-    const auto info{inst->Flags<IR::TextureInstInfo>()};
-    const auto operands = info.num_derivatives == 3
+    const IR::TextureInstInfo info{inst->Flags<IR::TextureInstInfo>()};
+    const ImageOperands operands = info.num_derivatives == 3
                               ? ImageOperands(ctx, info.has_lod_clamp != 0, derivatives,
                                               ctx.Def(offset), {}, lod_clamp)
                               : ImageOperands(ctx, info.has_lod_clamp != 0, derivatives,
@@ -819,7 +907,7 @@ Id EmitImageGradient(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, I
 }
 
 Id EmitImageRead(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords) {
-    const auto info{inst->Flags<IR::TextureInstInfo>()};
+    const IR::TextureInstInfo info{inst->Flags<IR::TextureInstInfo>()};
     if (info.image_format == ImageFormat::Typeless && !ctx.profile.support_typeless_image_loads) {
         LOG_WARNING(Shader_SPIRV, "Typeless image read not supported by host");
         return ctx.ConstantNull(ctx.U32[4]);
@@ -838,7 +926,7 @@ Id EmitImageRead(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id co
 }
 
 void EmitImageWrite(EmitContext& ctx, IR::Inst* inst, const IR::Value& index, Id coords, Id color) {
-    const auto info{inst->Flags<IR::TextureInstInfo>()};
+    const IR::TextureInstInfo info{inst->Flags<IR::TextureInstInfo>()};
     const auto [image, is_integer] = Image(ctx, index, info);
     if (info.type == TextureType::Buffer && ctx.profile.texel_buffer_size_view) {
         coords = ctx.TexelBufferCoord(coords, image, Image(ctx, index, info, true).first);

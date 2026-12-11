@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <map>
 #include <memory>
 #include <optional>
@@ -48,8 +49,10 @@ public:
     [[nodiscard]] uint64_t GetTitleID() const;
 
     // Currently tracked ExeFS patches:
-    // - Game Updates
-    [[nodiscard]] VirtualDir PatchExeFS(VirtualDir exefs) const;
+    // - Game Updates (unless apply_update is false: an NX archive picks its own update)
+    // - LayeredExeFS
+    [[nodiscard]] VirtualDir PatchExeFS(VirtualDir exefs, bool apply_update = true,
+                                        VirtualFile packed_update_raw = nullptr, u32 packed_update_version = 0) const;
 
     // Currently tracked NSO patches:
     // - IPS
@@ -64,6 +67,7 @@ public:
     // The patch set files (exefs/*.nxpatch, core/file_sys/patch_sets.h) of the enabled mods, in mod order.
     // Each names the build id it is for; PatchSets keeps those of the module it patches.
     [[nodiscard]] std::vector<VirtualFile> CollectPatchSetFiles() const;
+    [[nodiscard]] std::vector<VirtualFile> CollectCheatFiles(const BuildID & build_id) const;
 
     // Hash of the ExeFS patches and cheats of the enabled mods, empty without any (core/file_sys/code_mods.h).
     [[nodiscard]] std::string HashEnabledCodeMods() const;
@@ -74,7 +78,8 @@ public:
     [[nodiscard]] VirtualFile PatchRomFS(const NCA* base_nca, VirtualFile base_romfs,
                                          LoaderContentRecordType type = LoaderContentRecordType::Program,
                                          VirtualFile packed_update_raw = nullptr,
-                                         bool apply_layeredfs = true) const;
+                                         bool apply_layeredfs = true,
+                                         bool apply_update = true, u32 packed_update_version = 0) const;
 
     // Returns a vector of patches
     [[nodiscard]] std::vector<Patch> GetPatches(VirtualFile update_raw = nullptr) const;
@@ -92,6 +97,15 @@ public:
     [[nodiscard]] Metadata ParseControlNCA(const NCA& nca) const;
 
 private:
+    struct UpdateSelection {
+        VirtualFile file;
+        u32 version{};
+        bool selected{};
+    };
+    UpdateSelection SelectUpdate(LoaderContentRecordType type, bool apply_update,
+                                 VirtualFile packed_update, u32 packed_version,
+                                 const std::vector<std::string>& disabled) const;
+
     [[nodiscard]] std::vector<VirtualFile> CollectPatches(const std::vector<VirtualDir>& patch_dirs,
                                                           const std::string& build_id) const;
 
@@ -109,5 +123,7 @@ private:
 [[nodiscard]] bool IsAddOnDisabled(uint64_t title_id, const FileSystemController& fs_controller, const std::string& name);
 // Stores the add-ons that are off, as GetDisabledAddOns gives them
 void SetDisabledAddOns(uint64_t title_id, const FileSystemController& fs_controller, std::vector<std::string> names);
+/// Native NACP language names, ordered by the configured system language.
+[[nodiscard]] std::array<const char*, 16> GetApplicationLanguagePriorityNames();
 
 } // namespace FileSys

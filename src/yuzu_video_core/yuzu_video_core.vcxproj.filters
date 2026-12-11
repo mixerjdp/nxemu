@@ -5,8 +5,14 @@
     <ClCompile Include="shader_profile_export.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="shader_profile_discovery.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="shader_profile_discovery.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="shader_profile_harvest.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="shader_profile_harvest.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="shader_profile_nx.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="shader_profile_nx.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="shader_profile_compact.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="shader_profile_compact.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="shader_profile_guest_state.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="shader_profile_guest_state.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClInclude Include="shader_profile_journal.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="renderer_vulkan\guest_pipeline_recorder.h"><Filter>Header Files\renderer_vulkan</Filter></ClInclude>
     <ClInclude Include="renderer_vulkan\guest_recipe_input_cache.h"><Filter>Header Files\renderer_vulkan</Filter></ClInclude>
@@ -108,18 +114,6 @@
     </Filter>
     <Filter Include="Source Files\renderer_null">
       <UniqueIdentifier>{9ac86e31-47d4-47ad-8cb6-a4effb17391e}</UniqueIdentifier>
-    </Filter>
-    <Filter Include="Source Files\renderer_opengl">
-      <UniqueIdentifier>{aa9a878d-7419-497b-929e-0e74992966fa}</UniqueIdentifier>
-    </Filter>
-    <Filter Include="Header Files\renderer_opengl">
-      <UniqueIdentifier>{59bc4c1b-e906-4b3a-a415-48da159d5115}</UniqueIdentifier>
-    </Filter>
-    <Filter Include="Source Files\renderer_opengl\present">
-      <UniqueIdentifier>{c9f56c1c-50c7-44b8-9e0c-2cc6721160b3}</UniqueIdentifier>
-    </Filter>
-    <Filter Include="Header Files\renderer_opengl\present">
-      <UniqueIdentifier>{e9626173-96e1-4dd0-a6d7-90e096ba7281}</UniqueIdentifier>
     </Filter>
     <Filter Include="Header Files\renderer_vulkan">
       <UniqueIdentifier>{12c74588-13f1-4c19-9806-d64b6589af97}</UniqueIdentifier>
@@ -294,6 +288,9 @@
     <ClInclude Include="query_cache\query_bank_operations.h">
       <Filter>Header Files\query_cache</Filter>
     </ClInclude>
+    <ClInclude Include="query_cache\pending_results.h">
+      <Filter>Header Files\query_cache</Filter>
+    </ClInclude>
     <ClInclude Include="query_cache\query_base.h">
       <Filter>Header Files\query_cache</Filter>
     </ClInclude>
@@ -363,19 +360,22 @@
     <ClInclude Include="invalidation_accumulator.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="pointer_windows.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="memory_manager.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="precompiled_headers.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="default_presentation_profile.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="present.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="pte_kind.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="query_cache.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="rasterizer_download_area.h">
@@ -411,90 +411,6 @@
     <ClInclude Include="video_core.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="renderer_opengl\blit_image.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\gl_blit_screen.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\gl_buffer_cache.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\gl_compute_pipeline.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\gl_device.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\gl_fence_manager.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\gl_graphics_pipeline.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\gl_query_cache.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\gl_rasterizer.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\gl_resource_manager.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\gl_shader_cache.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\gl_shader_context.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\gl_shader_manager.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\gl_shader_util.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\gl_staging_buffer_pool.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\gl_state_tracker.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\gl_texture_cache.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\maxwell_to_gl.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\renderer_opengl.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\util_shaders.h">
-      <Filter>Header Files\renderer_opengl</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\present\filters.h">
-      <Filter>Header Files\renderer_opengl\present</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\present\fsr.h">
-      <Filter>Header Files\renderer_opengl\present</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\present\fxaa.h">
-      <Filter>Header Files\renderer_opengl\present</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\present\layer.h">
-      <Filter>Header Files\renderer_opengl\present</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\present\present_uniforms.h">
-      <Filter>Header Files\renderer_opengl\present</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\present\smaa.h">
-      <Filter>Header Files\renderer_opengl\present</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\present\util.h">
-      <Filter>Header Files\renderer_opengl\present</Filter>
-    </ClInclude>
-    <ClInclude Include="renderer_opengl\present\window_adapt_pass.h">
-      <Filter>Header Files\renderer_opengl\present</Filter>
-    </ClInclude>
     <ClInclude Include="renderer_vulkan\blit_image.h">
       <Filter>Header Files\renderer_vulkan</Filter>
     </ClInclude>
@@ -528,6 +444,9 @@
     <ClInclude Include="renderer_vulkan\vk_compute_pass.h">
       <Filter>Header Files\renderer_vulkan</Filter>
     </ClInclude>
+    <ClInclude Include="renderer_vulkan\vk_depth_stencil_download.h">
+      <Filter>Header Files\renderer_vulkan</Filter>
+    </ClInclude>
     <ClInclude Include="renderer_vulkan\descriptor_limits.h">
       <Filter>Header Files\renderer_vulkan</Filter>
     </ClInclude>
@@ -549,6 +468,9 @@
     <ClInclude Include="renderer_vulkan\vk_fence_manager.h">
       <Filter>Header Files\renderer_vulkan</Filter>
     </ClInclude>
+    <ClInclude Include="renderer_vulkan\vk_gpu_timer.h">
+      <Filter>Header Files\renderer_vulkan</Filter>
+    </ClInclude>
     <ClInclude Include="renderer_vulkan\vk_graphics_pipeline.h">
       <Filter>Header Files\renderer_vulkan</Filter>
     </ClInclude>
@@ -562,6 +484,9 @@
       <Filter>Header Files\renderer_vulkan</Filter>
     </ClInclude>
     <ClInclude Include="renderer_vulkan\vk_query_cache.h">
+      <Filter>Header Files\renderer_vulkan</Filter>
+    </ClInclude>
+    <ClInclude Include="renderer_vulkan\vk_query_copy.h">
       <Filter>Header Files\renderer_vulkan</Filter>
     </ClInclude>
     <ClInclude Include="renderer_vulkan\vk_rasterizer.h">
@@ -676,6 +601,9 @@
       <Filter>Header Files\texture_cache</Filter>
     </ClInclude>
     <ClInclude Include="texture_cache\types.h">
+      <Filter>Header Files\texture_cache</Filter>
+    </ClInclude>
+    <ClInclude Include="texture_cache\expand_format.h">
       <Filter>Header Files\texture_cache</Filter>
     </ClInclude>
     <ClInclude Include="texture_cache\util.h">
@@ -875,6 +803,9 @@
     <ClCompile Include="gpu_thread.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="pointer_windows.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="memory_manager.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -898,84 +829,6 @@
     </ClCompile>
     <ClCompile Include="video_core.cpp">
       <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\blit_image.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\gl_blit_screen.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\gl_buffer_cache.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\gl_buffer_cache_base.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\gl_compute_pipeline.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\gl_device.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\gl_fence_manager.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\gl_graphics_pipeline.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\gl_query_cache.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\gl_rasterizer.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\gl_resource_manager.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\gl_shader_cache.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\gl_shader_manager.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\gl_shader_util.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\gl_staging_buffer_pool.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\gl_state_tracker.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\gl_texture_cache.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\gl_texture_cache_base.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\renderer_opengl.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\util_shaders.cpp">
-      <Filter>Source Files\renderer_opengl</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\present\filters.cpp">
-      <Filter>Source Files\renderer_opengl\present</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\present\fsr.cpp">
-      <Filter>Source Files\renderer_opengl\present</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\present\fxaa.cpp">
-      <Filter>Source Files\renderer_opengl\present</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\present\layer.cpp">
-      <Filter>Source Files\renderer_opengl\present</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\present\smaa.cpp">
-      <Filter>Source Files\renderer_opengl\present</Filter>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\present\window_adapt_pass.cpp">
-      <Filter>Source Files\renderer_opengl\present</Filter>
     </ClCompile>
     <ClCompile Include="renderer_vulkan\blit_image.cpp">
       <Filter>Source Files\renderer_vulkan</Filter>
@@ -1014,6 +867,9 @@
       <Filter>Source Files\renderer_vulkan</Filter>
     </ClCompile>
     <ClCompile Include="renderer_vulkan\vk_fence_manager.cpp">
+      <Filter>Source Files\renderer_vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="renderer_vulkan\vk_gpu_timer.cpp">
       <Filter>Source Files\renderer_vulkan</Filter>
     </ClCompile>
     <ClCompile Include="renderer_vulkan\vk_graphics_pipeline.cpp">
@@ -1118,6 +974,9 @@
     <ClCompile Include="texture_cache\texture_cache.cpp">
       <Filter>Source Files\texture_cache</Filter>
     </ClCompile>
+    <ClCompile Include="texture_cache\expand_format.cpp">
+      <Filter>Source Files\texture_cache</Filter>
+    </ClCompile>
     <ClCompile Include="texture_cache\util.cpp">
       <Filter>Source Files\texture_cache</Filter>
     </ClCompile>
@@ -1147,6 +1006,9 @@
     </ClCompile>
     <ClCompile Include="vulkan_common\vulkan_device.cpp">
       <Filter>Source Files\vulkan_common</Filter>
+    </ClCompile>
+    <ClCompile Include="default_presentation_profile.cpp">
+      <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="vulkan_common\vulkan_instance.cpp">
       <Filter>Source Files\vulkan_common</Filter>

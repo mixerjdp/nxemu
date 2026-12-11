@@ -18,6 +18,9 @@ class PartitionFilesystem;
 
 class NSP : public ReadOnlyVfsDirectory {
 public:
+    using TitleNcaMap = std::map<std::pair<LoaderTitleType, LoaderContentRecordType>, std::shared_ptr<NCA>>;
+    using NcaCollection = std::map<uint64_t, TitleNcaMap>;
+
     explicit NSP(VirtualFile file_, uint64_t title_id = 0, std::size_t program_index_ = 0,
                  uint64_t content_filter_base_id = 0);
     ~NSP() override;
@@ -30,6 +33,7 @@ public:
     std::vector<uint64_t> GetProgramTitleIDs() const;
 
     bool IsExtractedType() const;
+    u32 GetTitleVersion(uint64_t title_id) const;
 
     // Common (Can be safely called on both types)
     VirtualFile GetRomFS() const;
@@ -38,8 +42,7 @@ public:
     // Type 0 Only (Collection of NCAs + Certificate + Ticket + Meta XML)
     std::vector<std::shared_ptr<NCA>> GetNCAsCollapsed() const;
     std::multimap<uint64_t, std::shared_ptr<NCA>> GetNCAsByTitleID() const;
-    std::map<uint64_t, std::map<std::pair<LoaderTitleType, LoaderContentRecordType>, std::shared_ptr<NCA>>> GetNCAs()
-        const;
+    NcaCollection GetNCAs() const;
     std::shared_ptr<NCA> GetNCA(uint64_t title_id, LoaderContentRecordType type,
                                 LoaderTitleType title_type = LoaderTitleType::Application) const;
     VirtualFile GetNCAFile(uint64_t title_id, LoaderContentRecordType type,
@@ -69,8 +72,9 @@ private:
 
     std::shared_ptr<PartitionFilesystem> pfs;
     // Map title id -> {map type -> NCA}
-    std::map<uint64_t, std::map<std::pair<LoaderTitleType, LoaderContentRecordType>, std::shared_ptr<NCA>>> ncas;
+    NcaCollection ncas;
     std::set<uint64_t> program_ids;
+    std::map<uint64_t, u32> title_versions;
     std::vector<VirtualFile> ticket_files;
 
     VirtualFile romfs;

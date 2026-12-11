@@ -21,6 +21,7 @@ struct UISettings
     std::string interfaceLanguage;
     bool consoleLanguageSet;
     int32_t gameIconSize;
+    bool fitCardsToWidth;
     int32_t gameSort;
     bool gameListView;
     bool showCardInformation;
@@ -28,6 +29,7 @@ struct UISettings
     bool showPlayTime;
     bool showGameDetails;
     bool showEmulationControls;
+    bool showCheatsButton;
     bool showCpuBackend;
     StringMap shortcuts;
     Stringlist controllerInputDevices;
@@ -39,6 +41,13 @@ struct UISettings
     bool performanceSpeed;
     bool performanceProcessor;
     bool performanceMemory;
+    bool performanceFrameGraph;
+    bool performanceLows;
+    bool performanceGpuTime;
+    bool performanceGraphics;
+    bool performanceSystem;
+    bool performanceHardware;
+    int32_t performanceStyle; // 0: compact, 1: normal
     int32_t performanceSize;
     int32_t performanceRate;
     int32_t performanceHistoryLength;

@@ -97,10 +97,10 @@ bool CanFoldWithZeroSign(IR::Inst& inst) {
 void ReplaceU32WithZeroSign(IR::Inst& inst, u32 result) {
     // These flags describe the 32-bit result, as in the GPU backend.
     // Resolve them before replacing the parent instruction that owns them.
-    if (auto* zero = inst.GetAssociatedPseudoOperation(IR::Opcode::GetZeroFromOp)) {
+    if (IR::Inst* zero = inst.GetAssociatedPseudoOperation(IR::Opcode::GetZeroFromOp)) {
         zero->ReplaceUsesWith(IR::Value{result == 0});
     }
-    if (auto* sign = inst.GetAssociatedPseudoOperation(IR::Opcode::GetSignFromOp)) {
+    if (IR::Inst* sign = inst.GetAssociatedPseudoOperation(IR::Opcode::GetSignFromOp)) {
         sign->ReplaceUsesWith(IR::Value{(result & 0x80000000U) != 0});
     }
     inst.ReplaceUsesWith(IR::Value{result});
@@ -161,20 +161,23 @@ void FoldBitwise32(IR::Inst& inst) {
 
 void FoldBitFieldExtract(IR::Inst& inst, bool is_signed) {
     FoldWhenAllImmediatesWithZeroSign(inst, [&](u32 base, u32 shift, u32 count) -> u32 {
-        if (shift > 32 || count > 32 - shift) {
-            throw LogicError("Undefined result in {}({}, {}, {})", inst.GetOpcode(), base, shift,
-                             count);
-        }
-        // A zero-width field is zero even at offset 32. Avoid any shifts by 32.
+        // Folding never throws: the BFE translation emits fields past bit 31 and settles them
+        // with selects of its own, and a throw here failed the whole shader. An empty field is
+        // zero; a field starting past the word is zero, or the sign for a signed extract; a field
+        // running past bit 31 keeps the bits that fit.
         if (count == 0) {
             return 0;
         }
-        const u32 result = (base >> shift) & (~u32{0} >> (32 - count));
+        if (shift >= 32) {
+            return is_signed ? static_cast<u32>(static_cast<s32>(base) >> 31) : 0U;
+        }
+        const u32 width = std::min(count, 32 - shift);
+        const u32 result = (base >> shift) & (~u32{0} >> (32 - width));
         if (!is_signed) {
             return result;
         }
-        // Extend the field's sign using unsigned arithmetic, including count == 32.
-        const u32 sign_bit = 1U << (count - 1);
+        // Extend the field's sign using unsigned arithmetic, including width == 32.
+        const u32 sign_bit = 1U << (width - 1);
         return (result ^ sign_bit) - sign_bit;
     });
 }
@@ -447,6 +450,12 @@ void FoldAdd(IR::Block& block, IR::Inst& inst) {
     }
 }
 
+bool SameCbufRead(IR::Inst* a, IR::Inst* b) {
+    return a->GetOpcode() == IR::Opcode::GetCbufU32 &&
+           b->GetOpcode() == IR::Opcode::GetCbufU32 && a->Arg(0) == b->Arg(0) &&
+           a->Arg(1) == b->Arg(1);
+}
+
 void FoldISub32(IR::Inst& inst) {
     if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a - b; })) {
         return;
@@ -456,14 +465,9 @@ void FoldISub32(IR::Inst& inst) {
     }
     // ISub32 is generally used to subtract two constant buffers, compare and replace this with
     // zero if they equal.
-    const auto equal_cbuf{[](IR::Inst* a, IR::Inst* b) {
-        return a->GetOpcode() == IR::Opcode::GetCbufU32 &&
-               b->GetOpcode() == IR::Opcode::GetCbufU32 && a->Arg(0) == b->Arg(0) &&
-               a->Arg(1) == b->Arg(1);
-    }};
     IR::Inst* op_a{inst.Arg(0).InstRecursive()};
     IR::Inst* op_b{inst.Arg(1).InstRecursive()};
-    if (equal_cbuf(op_a, op_b)) {
+    if (SameCbufRead(op_a, op_b)) {
         inst.ReplaceUsesWith(IR::Value{u32{0}});
         return;
     }
@@ -489,7 +493,7 @@ void FoldISub32(IR::Inst& inst) {
         return;
     }
     IR::Inst* const add_cbuf{add_op_b.InstRecursive()};
-    if (equal_cbuf(add_cbuf, inst_cbuf)) {
+    if (SameCbufRead(add_cbuf, inst_cbuf)) {
         inst.ReplaceUsesWith(add_op_a);
     }
 }
@@ -544,7 +548,7 @@ void FoldFPMul32(IR::Inst& inst) {
     if (FoldWhenAllImmediates(inst, [](f32 a, f32 b) { return a * b; })) {
         return;
     }
-    const auto control{inst.Flags<IR::FpControl>()};
+    const IR::FpControl control{inst.Flags<IR::FpControl>()};
     if (control.no_contraction) {
         return;
     }
@@ -789,28 +793,39 @@ void FoldFSwizzleAdd(IR::Block& block, IR::Inst& inst) {
     }
 }
 
+bool CheckThroughShuffle(IR::Value input, IR::Value& result) {
+    const IR::Value value_1{GetThroughCast(input.Resolve(), IR::Opcode::BitCastF32U32)};
+    if (value_1.IsImmediate()) {
+        return false;
+    }
+    IR::Inst* const inst2{value_1.InstRecursive()};
+    if (inst2->GetOpcode() != IR::Opcode::ShuffleIndex) {
+        return false;
+    }
+    const IR::Value index{inst2->Arg(1).Resolve()};
+    const IR::Value clamp{inst2->Arg(2).Resolve()};
+    const IR::Value segmentation_mask{inst2->Arg(3).Resolve()};
+    if (!index.IsImmediate() || !clamp.IsImmediate() || !segmentation_mask.IsImmediate()) {
+        return false;
+    }
+    if (index.U32() != 3 && clamp.U32() != 3) {
+        return false;
+    }
+    result = GetThroughCast(inst2->Arg(0).Resolve(), IR::Opcode::BitCastU32F32);
+    return true;
+}
+
+void ResolveMask(std::array<u32, 4>& mask_results, IR::Value mask) {
+    u32 value = mask.U32();
+    for (size_t i = 0; i < 4; i++) {
+        mask_results[i] = (value >> (i * 2)) & 0x3;
+    }
+}
+
 bool FindGradient3DDerivatives(std::array<IR::Value, 3>& results, IR::Value coord) {
     if (coord.IsImmediate()) {
         return false;
     }
-    const auto check_through_shuffle = [](IR::Value input, IR::Value& result) {
-        const IR::Value value_1{GetThroughCast(input.Resolve(), IR::Opcode::BitCastF32U32)};
-        IR::Inst* const inst2{value_1.InstRecursive()};
-        if (inst2->GetOpcode() != IR::Opcode::ShuffleIndex) {
-            return false;
-        }
-        const IR::Value index{inst2->Arg(1).Resolve()};
-        const IR::Value clamp{inst2->Arg(2).Resolve()};
-        const IR::Value segmentation_mask{inst2->Arg(3).Resolve()};
-        if (!index.IsImmediate() || !clamp.IsImmediate() || !segmentation_mask.IsImmediate()) {
-            return false;
-        }
-        if (index.U32() != 3 && clamp.U32() != 3) {
-            return false;
-        }
-        result = GetThroughCast(inst2->Arg(0).Resolve(), IR::Opcode::BitCastU32F32);
-        return true;
-    };
     IR::Inst* const inst = coord.InstRecursive();
     if (inst->GetOpcode() != IR::Opcode::FSwizzleAdd) {
         return false;
@@ -821,26 +836,20 @@ bool FindGradient3DDerivatives(std::array<IR::Value, 3>& results, IR::Value coor
     IR::Value value_3 = inst->Arg(2).Resolve();
     std::array<u32, 4> swizzles_mask_a{};
     std::array<u32, 4> swizzles_mask_b{};
-    const auto resolve_mask = [](std::array<u32, 4>& mask_results, IR::Value mask) {
-        u32 value = mask.U32();
-        for (size_t i = 0; i < 4; i++) {
-            mask_results[i] = (value >> (i * 2)) & 0x3;
-        }
-    };
-    resolve_mask(swizzles_mask_a, value_3);
+    ResolveMask(swizzles_mask_a, value_3);
     size_t coordinate_index = 0;
     const auto resolve_pending = [&](IR::Value resolve_v) {
         IR::Inst* const inst_r = resolve_v.InstRecursive();
         if (inst_r->GetOpcode() != IR::Opcode::FSwizzleAdd) {
             return false;
         }
-        if (!check_through_shuffle(inst_r->Arg(0).Resolve(), temporary_values[1])) {
+        if (!CheckThroughShuffle(inst_r->Arg(0).Resolve(), temporary_values[1])) {
             return false;
         }
-        if (!check_through_shuffle(inst_r->Arg(1).Resolve(), temporary_values[2])) {
+        if (!CheckThroughShuffle(inst_r->Arg(1).Resolve(), temporary_values[2])) {
             return false;
         }
-        resolve_mask(swizzles_mask_b, inst_r->Arg(2).Resolve());
+        ResolveMask(swizzles_mask_b, inst_r->Arg(2).Resolve());
         return true;
     };
     if (value_1.IsImmediate() || value_2.IsImmediate()) {
@@ -848,11 +857,11 @@ bool FindGradient3DDerivatives(std::array<IR::Value, 3>& results, IR::Value coor
     }
     bool should_continue = false;
     if (resolve_pending(value_1)) {
-        should_continue = check_through_shuffle(value_2, temporary_values[0]);
+        should_continue = CheckThroughShuffle(value_2, temporary_values[0]);
         coordinate_index = 0;
     }
     if (resolve_pending(value_2)) {
-        should_continue = check_through_shuffle(value_1, temporary_values[0]);
+        should_continue = CheckThroughShuffle(value_1, temporary_values[0]);
         coordinate_index = 2;
     }
     if (!should_continue) {
@@ -916,7 +925,7 @@ void ConvertDerivatives(std::array<IR::Value, 3>& results, IR::IREmitter& ir) {
 
 void FoldImageSampleImplicitLod(IR::Block& block, IR::Inst& inst) {
     IR::TextureInstInfo info = inst.Flags<IR::TextureInstInfo>();
-    auto orig_opcode = inst.GetOpcode();
+    IR::Opcode orig_opcode = inst.GetOpcode();
     if (info.ndv_is_active == 0) {
         return;
     }
@@ -968,9 +977,9 @@ void FoldConstBuffer(Environment& env, IR::Block& block, IR::Inst& inst) {
     if (!bank.IsImmediate() || !offset.IsImmediate()) {
         return;
     }
-    const auto bank_value = bank.U32();
-    const auto offset_value = offset.U32();
-    auto replacement = env.GetReplaceConstBuffer(bank_value, offset_value);
+    const u32 bank_value = bank.U32();
+    const u32 offset_value = offset.U32();
+    std::optional<ReplaceConstant> replacement = env.GetReplaceConstBuffer(bank_value, offset_value);
     if (!replacement) {
         return;
     }
@@ -1001,11 +1010,11 @@ void FoldDriverConstBuffer(Environment& env, IR::Block& block, IR::Inst& inst, u
     if (!bank.IsImmediate() || !offset.IsImmediate()) {
         return;
     }
-    const auto bank_value = bank.U32();
+    const u32 bank_value = bank.U32();
     if (bank_value != which_bank) {
         return;
     }
-    const auto offset_value = offset.U32();
+    const u32 offset_value = offset.U32();
     if (offset_value < offset_start || offset_value >= offset_end) {
         return;
     }
@@ -1032,7 +1041,11 @@ void ConstantPropagation(Environment& env, IR::Block& block, IR::Inst& inst) {
         FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a * b; });
         return;
     case IR::Opcode::ShiftRightArithmetic32:
-        FoldWhenAllImmediates(inst, [](s32 a, s32 b) { return static_cast<u32>(a >> b); });
+        // A shift of 32 or more is undefined in SPIR-V and C++; the translators discard such
+        // results through a select. Fill with the sign bit, as the hardware does.
+        FoldWhenAllImmediates(inst, [](s32 a, u32 b) {
+            return static_cast<u32>(a >> std::min(b, 31U));
+        });
         return;
     case IR::Opcode::BitCastF32U32:
         return FoldBitCast<IR::Opcode::BitCastF32U32, f32, u32>(inst, IR::Opcode::BitCastU32F32);
@@ -1111,11 +1124,15 @@ void ConstantPropagation(Environment& env, IR::Block& block, IR::Inst& inst) {
         return FoldBitFieldExtract(inst, true);
     case IR::Opcode::BitFieldInsert:
         FoldWhenAllImmediates(inst, [](u32 base, u32 insert, u32 offset, u32 bits) {
-            if (bits >= 32 || offset >= 32) {
-                throw LogicError("Undefined result in {}({}, {}, {}, {})",
-                                 IR::Opcode::BitFieldInsert, base, insert, offset, bits);
+            // Only the low bits of insert go in, as the instruction does. An empty field or one
+            // starting past the word leaves base unchanged; 32 bits at offset 0 is the whole
+            // word (the Maxwell BFI translation emits that for in-range operands).
+            if (bits == 0 || offset >= 32) {
+                return base;
             }
-            return (base & ~(~(~0u << bits) << offset)) | (insert << offset);
+            const u32 width = std::min(bits, 32 - offset);
+            const u32 field = width == 32 ? ~0U : (1U << width) - 1;
+            return (base & ~(field << offset)) | ((insert & field) << offset);
         });
         return;
     case IR::Opcode::CompositeExtractU32x2:
@@ -1169,8 +1186,8 @@ void ConstantPropagation(Environment& env, IR::Block& block, IR::Inst& inst) {
 } // Anonymous namespace
 
 void ConstantPropagationPass(Environment& env, IR::Program& program) {
-    const auto end{program.post_order_blocks.rend()};
-    for (auto it = program.post_order_blocks.rbegin(); it != end; ++it) {
+    const IR::BlockList::reverse_iterator end{program.post_order_blocks.rend()};
+    for (IR::BlockList::reverse_iterator it = program.post_order_blocks.rbegin(); it != end; ++it) {
         IR::Block* const block{*it};
         for (IR::Inst& inst : block->Instructions()) {
             ConstantPropagation(env, *block, inst);

@@ -61,6 +61,7 @@ struct TestRasterizer : VideoCore::RasterizerInterface {
     void WaitForFence() override {}
     void SyncOperation(std::function<void()>&& func) override {}
     void SignalSyncPoint(u32 value) override {}
+    void SignalSyncPointPassedAtDecode(u32 value) override {}
     void SignalReference() override {}
     void ReleaseFences(bool force) override {}
     void FlushAll() override {}
@@ -74,7 +75,6 @@ struct TestRasterizer : VideoCore::RasterizerInterface {
     void InvalidateGPUCache() override {}
     void UnmapMemory(DAddr addr, u64 size) override {}
     void ModifyGPUMemory(size_t as_id, GPUVAddr addr, u64 size, bool preserve_contents) override {}
-    void FlushAndInvalidateRegion(DAddr addr, u64 size, VideoCommon::CacheType which) override {}
     void WaitForIdle() override {}
     void FragmentBarrier() override {}
     void TiledCacheBarrier() override {}
@@ -96,6 +96,8 @@ struct TestMemory : IDeviceMemory, IMemory {
         return bytes.data();
     }
     void EnableDirectMappedAddress() override {}
+    void MarkBackingPinned(uint64_t, uint64_t) const override {}
+    void UnmarkBackingPinned(uint64_t, uint64_t) const override {}
     u8* GetPointerSilent(u64 addr) override {
         return bytes.data() + addr;
     }
@@ -110,7 +112,6 @@ struct TestMemory : IDeviceMemory, IMemory {
     bool IsValidVirtualAddressRange(uint64_t base, uint64_t size) const override {
         return {};
     }
-    void RasterizerMarkRegionCached(uint64_t vaddr, uint64_t size, bool cached) override {}
     bool InvalidateNCE(uint64_t vaddr, uint64_t size) override {
         return {};
     }
@@ -123,7 +124,15 @@ struct TestMemory : IDeviceMemory, IMemory {
     bool NcePrepareCanonicalWrite(uint64_t vaddr) override {
         return false;
     }
-    void RasterizerMarkRegionReadCached(uint64_t vaddr, uint64_t size, int32_t delta) override {}
+    void UpdateGuestPageWatch(uint64_t vaddr, uint64_t size, GuestPageWatch watch, int32_t delta) override {}
+    /// CPU reads of read-cached pages fault, as on x64 with fastmem
+    bool protects_read_cached{};
+    bool ProtectsReadCachedRegions() override {
+        return protects_read_cached;
+    }
+    bool ProtectsQueryResults() override {
+        return false;
+    }
     bool NceTrackReads(uint64_t vaddr) override {
         return false;
     }
@@ -159,6 +168,16 @@ struct TestMemory : IDeviceMemory, IMemory {
     bool WriteExclusive128(uint64_t addr, uint64_t valueHi, uint64_t valueLow, uint64_t expectedHi,
                            uint64_t expectedLow) override {
         return {};
+    }
+    bool WriteGpuReadback(uint64_t vaddr, uint8_t* dst, const uint8_t* src, uint64_t size,
+                          void (*copy)(uint8_t*, const uint8_t*, uint64_t, void*),
+                          void* user) override {
+        return false;
+    }
+    bool TryRunInPlaceGpuReadback(uint64_t vaddr, uint8_t* dst, uint64_t size,
+                                  void (*fn)(uint8_t*, uint64_t, void*), void* user) override {
+        fn(dst, size, user);
+        return true;
     }
 };
 

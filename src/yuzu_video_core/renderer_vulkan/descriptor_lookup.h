@@ -6,10 +6,50 @@
 #include <cstring>
 #include <limits>
 #include <utility>
+#include <vector>
 
 #include "yuzu_common/common_types.h"
+#include "yuzu_shader_recompiler/shader_info.h"
 
 namespace Vulkan {
+
+/// Compact subset of Shader::Info retained after native pipeline creation for draw/dispatch-time
+/// descriptor binding, without inline small/static_vector padding or compile-only metadata.
+struct CompactStageInfo {
+    std::vector<Shader::StorageBufferDescriptor> storage_buffers_descriptors;
+    std::vector<Shader::TextureBufferDescriptor> texture_buffer_descriptors;
+    std::vector<Shader::ImageBufferDescriptor> image_buffer_descriptors;
+    std::vector<Shader::TextureDescriptor> texture_descriptors;
+    std::vector<Shader::ImageDescriptor> image_descriptors;
+    std::vector<Shader::PointerTableDescriptor> pointer_table_descriptors;
+    u32 constant_buffer_mask{};
+    u32 runtime_sampler_count{};
+    u32 input_attachment_mask{};
+    u32 write_tracking_slots{};
+    u32 runtime_image_write_mask_words{};
+    bool uses_render_area{};
+    bool uses_pointer_windows{};
+
+    CompactStageInfo() = default;
+    explicit CompactStageInfo(const Shader::Info& info)
+        : storage_buffers_descriptors(info.storage_buffers_descriptors.begin(),
+                                      info.storage_buffers_descriptors.end()),
+          texture_buffer_descriptors(info.texture_buffer_descriptors.begin(),
+                                     info.texture_buffer_descriptors.end()),
+          image_buffer_descriptors(info.image_buffer_descriptors.begin(),
+                                   info.image_buffer_descriptors.end()),
+          texture_descriptors(info.texture_descriptors.begin(), info.texture_descriptors.end()),
+          image_descriptors(info.image_descriptors.begin(), info.image_descriptors.end()),
+          pointer_table_descriptors(info.pointer_table_descriptors.begin(),
+                                    info.pointer_table_descriptors.end()),
+          constant_buffer_mask{info.constant_buffer_mask},
+          runtime_sampler_count{info.runtime_sampler_count},
+          input_attachment_mask{info.input_attachment_mask},
+          write_tracking_slots{info.write_tracking_slots},
+          runtime_image_write_mask_words{info.runtime_image_write_mask_words},
+          uses_render_area{info.uses_render_area},
+          uses_pointer_windows{info.uses_pointer_windows} {}
+};
 
 // Lives for one shader stage of one draw/dispatch. Never retains guest pointers across draws,
 // rebindings or address-space changes. Discontiguous ranges keep the original scalar read path.
@@ -22,11 +62,31 @@ public:
         GPUVAddr address;
         u32 size;
         const u8* span;
+        mutable GPUVAddr cached_page_gpu = ~GPUVAddr{0};
+        mutable const u8* cached_page_ptr{};
         u32 Read(u32 offset) const {
             if (span && offset <= size - sizeof(u32)) {
                 u32 value;
                 std::memcpy(&value, span + offset, sizeof(value));
                 return value;
+            }
+            if constexpr (requires(const Memory& m, GPUVAddr a) {
+                              { m.GetPointer(a) } -> std::convertible_to<const u8*>;
+                          }) {
+                const GPUVAddr gpu_addr = address + offset;
+                const u32 page_offset = static_cast<u32>(gpu_addr & 0xFFFU);
+                if (page_offset <= 4096U - sizeof(u32)) {
+                    const GPUVAddr page_addr = gpu_addr & ~GPUVAddr{0xFFFU};
+                    if (page_addr != cached_page_gpu) {
+                        cached_page_gpu = page_addr;
+                        cached_page_ptr = memory->GetPointer(page_addr);
+                    }
+                    if (cached_page_ptr) {
+                        u32 value;
+                        std::memcpy(&value, cached_page_ptr + page_offset, sizeof(value));
+                        return value;
+                    }
+                }
             }
             return memory->template Read<u32>(address + offset);
         }
@@ -37,7 +97,7 @@ public:
     template <typename Memory>
     BoundBuffer<Memory> Bind(Memory& memory, u32 bank, GPUVAddr address, u32 size, u32 count) {
         const u8* span{};
-        if (count > 64 && bank < NumBanks && size >= sizeof(u32)) {
+        if (count >= 4 && bank < NumBanks && size >= sizeof(u32)) {
             const u32 bit = 1U << bank;
             if ((queried_banks & bit) == 0) {
                 spans[bank] = memory.GetSpan(address, size);

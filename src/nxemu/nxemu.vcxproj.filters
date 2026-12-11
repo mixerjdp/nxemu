@@ -75,6 +75,9 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="cli_options.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="main.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -128,14 +131,14 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="user_interface\resource.h">
-      <Filter>Header Files\user_interface</Filter>
-    </ClInclude>
     <ClInclude Include="settings\ui_settings.h">
       <Filter>Header Files\settings</Filter>
     </ClInclude>
     <ClInclude Include="settings\ui_settings_identifiers.h">
       <Filter>Header Files\user_interface\settings</Filter>
+    </ClInclude>
+    <ClInclude Include="cli_options.h">
+      <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="startup_checks.h">
       <Filter>Header Files</Filter>
@@ -184,17 +187,17 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ResourceCompile Include="user_interface\nxemu.rc">
+    <ResourceCompile Include="windows\nxemu.rc">
       <Filter>Resource Files</Filter>
     </ResourceCompile>
   </ItemGroup>
   <ItemGroup>
-    <Image Include="icons\nxemu.ico">
+    <Image Include="windows\icons\nxemu.ico">
       <Filter>Resource Files</Filter>
     </Image>
-    <Image Include="user_interface\icons\nxemu.ico">
+    <Manifest Include="windows\nxemu.manifest">
       <Filter>Resource Files</Filter>
-    </Image>
+    </Manifest>
   </ItemGroup>
   <ItemGroup>
     <CustomBuild Include="ui\host\shaders\blend_mask.frag">
@@ -235,6 +238,18 @@
     <ClCompile Include="ui\views\message_dialog.cpp">
       <Filter>Source Files\ui\views</Filter>
     </ClCompile>
+    <ClCompile Include="ui\views\applet_input.cpp">
+      <Filter>Source Files\ui\views</Filter>
+    </ClCompile>
+    <ClCompile Include="ui\views\mii_editor.cpp">
+      <Filter>Source Files\ui\views</Filter>
+    </ClCompile>
+    <ClCompile Include="ui\views\applet_message.cpp">
+      <Filter>Source Files\ui\views</Filter>
+    </ClCompile>
+    <ClCompile Include="ui\views\software_keyboard.cpp">
+      <Filter>Source Files\ui\views</Filter>
+    </ClCompile>
     <ClCompile Include="ui\views\performance_overlay.cpp">
       <Filter>Source Files\ui\views</Filter>
     </ClCompile>
@@ -259,6 +274,9 @@
     <ClCompile Include="ui\views\directories_dialog.cpp">
       <Filter>Source Files\ui\views</Filter>
     </ClCompile>
+    <ClCompile Include="ui\views\shader_import_dialog.cpp">
+      <Filter>Source Files\ui\views</Filter>
+    </ClCompile>
     <ClCompile Include="ui\views\shader_profile_dialog.cpp">
       <Filter>Source Files\ui\views</Filter>
     </ClCompile>
@@ -281,6 +299,9 @@
       <Filter>Source Files\ui\views</Filter>
     </ClCompile>
     <ClCompile Include="ui\host\discord_presence.cpp">
+      <Filter>Source Files\ui\host</Filter>
+    </ClCompile>
+    <ClCompile Include="ui\host\machine_usage.cpp">
       <Filter>Source Files\ui\host</Filter>
     </ClCompile>
     <ClCompile Include="ui\host\process_usage.cpp">
@@ -328,6 +349,15 @@
     <ClCompile Include="ui\host\shell.cpp">
       <Filter>Source Files\ui\host</Filter>
     </ClCompile>
+    <ClCompile Include="ui\host\system_browser.cpp">
+      <Filter>Source Files\ui\host</Filter>
+    </ClCompile>
+    <ClCompile Include="ui\library\game_directory_notifications.cpp">
+      <Filter>Source Files\ui\library</Filter>
+    </ClCompile>
+    <ClCompile Include="ui\library\game_directory_watcher.cpp">
+      <Filter>Source Files\ui\library</Filter>
+    </ClCompile>
     <ClCompile Include="ui\library\game_library.cpp">
       <Filter>Source Files\ui\library</Filter>
     </ClCompile>
@@ -346,6 +376,12 @@
     <ClCompile Include="ui\library\rom_properties.cpp">
       <Filter>Source Files\ui\library</Filter>
     </ClCompile>
+    <ClInclude Include="ui\library\game_directory_notifications.h">
+      <Filter>Header Files\ui\library</Filter>
+    </ClInclude>
+    <ClInclude Include="ui\library\game_directory_watcher.h">
+      <Filter>Header Files\ui\library</Filter>
+    </ClInclude>
     <ClInclude Include="ui\library\game_library.h">
       <Filter>Header Files\ui\library</Filter>
     </ClInclude>
@@ -368,6 +404,18 @@
       <Filter>Header Files\ui\views</Filter>
     </ClInclude>
     <ClInclude Include="ui\views\message_dialog.h">
+      <Filter>Header Files\ui\views</Filter>
+    </ClInclude>
+    <ClInclude Include="ui\views\applet_input.h">
+      <Filter>Header Files\ui\views</Filter>
+    </ClInclude>
+    <ClInclude Include="ui\views\mii_editor.h">
+      <Filter>Header Files\ui\views</Filter>
+    </ClInclude>
+    <ClInclude Include="ui\views\applet_message.h">
+      <Filter>Header Files\ui\views</Filter>
+    </ClInclude>
+    <ClInclude Include="ui\views\software_keyboard.h">
       <Filter>Header Files\ui\views</Filter>
     </ClInclude>
     <ClInclude Include="ui\views\performance_overlay.h">
@@ -394,6 +442,9 @@
     <ClInclude Include="ui\views\directories_dialog.h">
       <Filter>Header Files\ui\views</Filter>
     </ClInclude>
+    <ClInclude Include="ui\views\shader_import_dialog.h">
+      <Filter>Header Files\ui\views</Filter>
+    </ClInclude>
     <ClInclude Include="ui\views\shader_profile_dialog.h">
       <Filter>Header Files\ui\views</Filter>
     </ClInclude>
@@ -401,6 +452,9 @@
       <Filter>Header Files\ui\views</Filter>
     </ClInclude>
     <ClInclude Include="ui\views\hotkeys.h">
+      <Filter>Header Files\ui\views</Filter>
+    </ClInclude>
+    <ClInclude Include="ui\views\load_stage.h">
       <Filter>Header Files\ui\views</Filter>
     </ClInclude>
     <ClInclude Include="ui\views\loading_screen.h">
@@ -416,6 +470,9 @@
       <Filter>Header Files\ui\views</Filter>
     </ClInclude>
     <ClInclude Include="ui\host\discord_presence.h">
+      <Filter>Header Files\ui\host</Filter>
+    </ClInclude>
+    <ClInclude Include="ui\host\machine_usage.h">
       <Filter>Header Files\ui\host</Filter>
     </ClInclude>
     <ClInclude Include="ui\host\process_usage.h">
@@ -470,6 +527,9 @@
       <Filter>Header Files\ui\host</Filter>
     </ClInclude>
     <ClInclude Include="ui\host\shell.h">
+      <Filter>Header Files\ui\host</Filter>
+    </ClInclude>
+    <ClInclude Include="ui\host\system_browser.h">
       <Filter>Header Files\ui\host</Filter>
     </ClInclude>
     <ClInclude Include="ui\platform\native_window.h">

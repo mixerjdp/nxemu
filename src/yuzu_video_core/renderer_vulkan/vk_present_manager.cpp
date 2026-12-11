@@ -15,6 +15,9 @@
 #include "yuzu_video_core/renderer_vulkan/vk_scheduler.h"
 #include "yuzu_video_core/renderer_vulkan/vk_swapchain.h"
 #include "yuzu_video_core/vulkan_common/vulkan_device.h"
+#if defined(__ANDROID__) && defined(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
+#include "yuzu_common/android/performance_hint.h"
+#endif
 
 namespace Vulkan {
 
@@ -26,7 +29,7 @@ PresentManager::PresentManager(Core::Frontend::EmuWindow& render_window_, const 
       use_present_thread{videoSettings.async_presentation} {
     SetImageCount();
 
-    auto& dld = device.GetLogical();
+    const vk::Device& dld = device.GetLogical();
     cmdpool = dld.CreateCommandPool({
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
         .pNext = nullptr,
@@ -34,7 +37,7 @@ PresentManager::PresentManager(Core::Frontend::EmuWindow& render_window_, const 
             VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
         .queueFamilyIndex = device.GetGraphicsFamily(),
     });
-    auto cmdbuffers = cmdpool.Allocate(image_count);
+    vk::CommandBuffers cmdbuffers = cmdpool.Allocate(image_count);
 
     frames.resize(image_count);
     for (u32 i = 0; i < frames.size(); i++) {
@@ -81,6 +84,9 @@ PresentManager::~PresentManager() {
 }
 
 Frame* PresentManager::GetRenderFrame() {
+#if defined(__ANDROID__) && defined(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
+    const Common::Android::PerformanceHintWait hint_wait;
+#endif
     RethrowPresentError();
     Frame* frame;
     {
@@ -97,14 +103,12 @@ Frame* PresentManager::GetRenderFrame() {
     // Waiting for the GPU must not hold the free-queue mutex: the present
     // thread needs it to return other frames. The wait is sliced so that a
     // present thread that failed before submitting cannot block us forever.
-    while (!present_failed.load(std::memory_order_acquire)) {
+    while (!present_failed.load(std::memory_order_acquire) && !device.IsLost()) {
         const VkResult result = frame->present_done.Wait(10'000'000ULL);
         if (result == VK_TIMEOUT) {
             continue;
         }
         if (result == VK_ERROR_DEVICE_LOST) {
-            // Like the rest of the renderer, keep running without a picture
-            // so the user can still stop the emulation.
             device.ReportLoss();
         }
         break;
@@ -136,7 +140,7 @@ void PresentManager::Present(Frame* frame) {
 
 void PresentManager::RecreateFrame(Frame* frame, u32 width, u32 height, VkFormat image_view_format,
                                    VkRenderPass rd) {
-    auto& dld = device.GetLogical();
+    const vk::Device& dld = device.GetLogical();
 
     frame->width = width;
     frame->height = height;
@@ -279,7 +283,7 @@ void PresentManager::SetImageCount() {
 }
 
 void PresentManager::CopyToSwapchain(Frame* frame) {
-    const auto window = render_window.GetWindowInfo();
+    const Core::Frontend::EmuWindow::WindowSystemInfo window = render_window.GetWindowInfo();
     bool presented = false;
     Frame* const reusable = display.Present(frame, window, &presented);
     if (presented) {

@@ -1,5 +1,6 @@
 #pragma once
 #include "base.h"
+#include <stddef.h>
 #include <stdint.h>
 
 enum class CpuBackend : uint32_t
@@ -36,6 +37,13 @@ enum class ProcessorArchitecture
 {
     AArch64,
     AArch32,
+};
+
+enum class GuestPageWatch : uint32_t
+{
+    Cached = 0,     // CPU writes must reach the GPU caches
+    ReadCached,     // CPU reads must wait too: the GPU has data for the page not in guest memory yet
+    WriteProtected, // CPU writes must be reported exactly: the page holds GPU-written buffer bytes
 };
 
 enum class CpuHaltReason
@@ -80,12 +88,11 @@ nxinterface ICoreSystem
 nxinterface IMemory
 {
     virtual bool IsValidVirtualAddressRange(uint64_t base, uint64_t size) const = 0;
-    virtual void RasterizerMarkRegionCached(uint64_t vaddr, uint64_t size, bool cached) = 0;
     virtual uint8_t * GetPointerSilent(uint64_t vaddr) = 0;
     virtual bool InvalidateNCE(uint64_t vaddr, uint64_t size) = 0;
     virtual bool NceAccessAllowed(uint64_t vaddr, bool write) = 0;
     virtual bool NceTrackWrites(uint64_t vaddr) = 0;
-    virtual bool NcePrepareCanonicalWrite(uint64_t vaddr) { return false; }
+    virtual bool NcePrepareCanonicalWrite(uint64_t vaddr) = 0;
 
     virtual uint8_t Read8(uint64_t addr) = 0;
     virtual uint16_t Read16(uint64_t addr) = 0;
@@ -104,13 +111,20 @@ nxinterface IMemory
     virtual bool WriteExclusive32(uint64_t addr, uint32_t value, uint32_t expected) = 0;
     virtual bool WriteExclusive64(uint64_t addr, uint64_t value, uint64_t expected) = 0;
     virtual bool WriteExclusive128(uint64_t addr, uint64_t valueHi, uint64_t valueLow, uint64_t expectedHi, uint64_t expectedLow) = 0;
-    // Readback-capable caches need native CPU reads tracked independently of buffer writes.
-    virtual void RasterizerMarkRegionReadCached(uint64_t vaddr, uint64_t size, int32_t delta) {}
+    // Each watch counts per guest page, and holds while its count is above zero
+    virtual void UpdateGuestPageWatch(uint64_t vaddr, uint64_t size, GuestPageWatch watch, int32_t delta) = 0;
     // Whether a CPU access to a read-cached region faults until the cache releases it.
-    virtual bool ProtectsReadCachedRegions() { return false; }
-    virtual bool NceTrackReads(uint64_t vaddr) { return false; }
-    virtual void RasterizerSetNativeReadAccess(uint64_t vaddr, uint64_t size, bool readable) {}
-
+    virtual bool ProtectsReadCachedRegions() = 0;
+    // A CPU access to a pending query result must fault and wait until the result is written.
+    virtual bool ProtectsQueryResults() = 0;
+    virtual bool NceTrackReads(uint64_t vaddr) = 0;
+    virtual void RasterizerSetNativeReadAccess(uint64_t vaddr, uint64_t size, bool readable) = 0;
+    // Keeps native CPU stores the GPU caches have not seen; plain parts go through copy(dst, src, size, user).
+    // Returns false when the caller writes the whole range itself.
+    virtual bool WriteGpuReadback(uint64_t vaddr, uint8_t * dst, const uint8_t * src, uint64_t size, void (*copy)(uint8_t *, const uint8_t *, uint64_t, void *), void * user) = 0;
+    // Zero-copy fast path: runs fn(dst, size, user) in place under the NCE write lock
+    // iff no page in [vaddr, vaddr + size) has pending unmerged native CPU writes.
+    virtual bool TryRunInPlaceGpuReadback(uint64_t vaddr, uint8_t * dst, uint64_t size, void (*fn)(uint8_t *, uint64_t, void *), void * user) = 0;
 };
 
 nxinterface IExclusiveMonitor
@@ -135,10 +149,14 @@ nxinterface IKProcessPageTable
 {
     virtual uint32_t GetAddressSpaceWidth() const = 0;
     virtual uint8_t * FastmemArena() const = 0;
+    virtual uint8_t * WriteTrackMap(uint32_t & l2_offset, uint32_t & l1_offset) const = 0;
     virtual void ** PageTable() const = 0;
     virtual uint32_t GetNceWindows(uint64_t * starts, uint64_t * ends, uint32_t max) const = 0;
     virtual uint64_t GetNceAtomicTable() const = 0;
 };
+
+struct NativeCodeEntry;
+using EmitNceThunkFn = bool (*)(void * ctx, uint64_t thunk_va, uint32_t * out_words, size_t max_words, size_t * out_word_count, NativeCodeEntry * out_restarts, size_t max_restarts, size_t * out_restart_count);
 
 nxinterface IKernelProcess
 {
@@ -155,8 +173,10 @@ nxinterface IKernelProcess
     virtual uint64_t FindNceAtomicHandler(uint64_t pc) const = 0;
     virtual void RegisterNceAtomicHandler(uint64_t pc, uint64_t handler) = 0;
     virtual void EnableNceAtomicHandlers() = 0;
-    virtual void RegisterNceReadHandler(uint64_t pc, uint64_t handler) {}
-    virtual uint64_t InstallNceReadHandler(uint64_t pc) { return 0; }
+    virtual void RegisterNceReadHandler(uint64_t pc, uint64_t handler) = 0;
+    virtual uint64_t InstallNceReadHandler(uint64_t pc) = 0;
+    virtual void RegisterNceThunkArena(uint64_t base, uint64_t size) = 0;
+    virtual uint64_t InstallNceDynamicThunk(uint64_t pc, size_t max_bytes, EmitNceThunkFn emit_fn, void * ctx) = 0;
 };
 
 struct NativeExecutionParameters
@@ -193,7 +213,7 @@ static_assert(sizeof(CpuThreadContext) == 0x320);
 
 nxinterface IPatchCollection
 {
-    virtual void PatchText(int32_t patch_index, const uint8_t * program_image, uint32_t image_size, uint32_t code_offset, uint32_t code_size) = 0;
+    virtual void PatchText(int32_t patch_index, const uint8_t * program_image, uint32_t image_size, uint32_t code_offset, uint32_t code_size, uint32_t cave_offset, uint32_t cave_size) = 0;
     virtual void Relocate(int32_t patch_index, uint64_t load_base, uint8_t * program_image, uint32_t * image_size, uint32_t code_offset, uint32_t code_size, uint64_t * segment_addr, uint32_t * segment_size) = 0;
     virtual uint32_t GetTotalPatchSize() const = 0;
     virtual uint32_t GetPreTextSize(int32_t patch_index) const = 0;
@@ -225,6 +245,9 @@ nxinterface ICpuCore
     virtual void SignalInterrupt(IKernelThread * thread) = 0;
     
     virtual void Release() = 0;
+    virtual CpuBackend GetBackend() const = 0;
+    // Cores that return the same value share one instruction cache: invalidate it once
+    virtual const void * InstructionCacheIdentity() const = 0;
 };
 
 struct NativeCodeWordPatch {

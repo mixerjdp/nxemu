@@ -18,30 +18,43 @@
 
 namespace FileSys {
 
-RomFSFactory::RomFSFactory(FileSys::VirtualFile file_, bool updatable_, ContentProvider & provider, FileSystemController& controller) :
+RomFSFactory::RomFSFactory(FileSys::VirtualFile file_, bool updatable_, ContentProvider & provider, FileSystemController& controller,
+    std::shared_ptr<ContentProvider> owner, std::shared_ptr<NCA> source_base) :
+    file(std::move(file_)),
+    updatable(updatable_),
     content_provider{provider}, 
-    filesystem_controller{controller},
-    file(file_),
-    updatable(updatable_) 
+    provider_owner{std::move(owner)},
+    source_base_nca{std::move(source_base)},
+    filesystem_controller{controller}
 {
 }
 
 RomFSFactory::~RomFSFactory() = default;
 
-void RomFSFactory::SetPackedUpdate(VirtualFile update_raw_file) {
+void RomFSFactory::SetPackedUpdate(VirtualFile update_raw_file, u32 version) {
     packed_update_raw = std::move(update_raw_file);
+    packed_update_version = version;
 }
 
 VirtualFile RomFSFactory::OpenCurrentProcess(uint64_t current_process_title_id) const {
     if (!updatable) {
-        return file;
+        if (!apply_mods) {
+            return file;
+        }
+        const FileSys::PatchManager patch_manager{current_process_title_id, filesystem_controller,
+                                                  content_provider};
+        return patch_manager.PatchRomFS(nullptr, file, LoaderContentRecordType::Program, nullptr,
+                                        true, false);
     }
 
-    const auto type = LoaderContentRecordType::Program;
-    const auto nca = content_provider.GetEntryNCA(current_process_title_id, type);
+    const LoaderContentRecordType type = LoaderContentRecordType::Program;
+    const std::unique_ptr<NCA> nca = source_base_nca ? nullptr : content_provider.GetEntryNCA(current_process_title_id, type);
     const FileSys::PatchManager patch_manager{current_process_title_id, filesystem_controller,
                                      content_provider};
-    return patch_manager.PatchRomFS(nca.get(), file, LoaderContentRecordType::Program, packed_update_raw);
+    const NCA * base_nca = nca && (nca->GetStatus() == LoaderResultStatus::Success ||
+                                  nca->HasRomFSSectionReadFailure())
+                               ? nca.get() : source_base_nca.get();
+    return patch_manager.PatchRomFS(base_nca, file, LoaderContentRecordType::Program, packed_update_raw, true, true, packed_update_version);
 }
 
 VirtualFile RomFSFactory::OpenPatchedRomFS(uint64_t title_id, LoaderContentRecordType type) const {
@@ -51,7 +64,7 @@ VirtualFile RomFSFactory::OpenPatchedRomFS(uint64_t title_id, LoaderContentRecor
 
 VirtualFile RomFSFactory::OpenPatchedRomFSWithProgramIndex(uint64_t title_id, u8 program_index,
                                                            LoaderContentRecordType type) const {
-    const auto res_title_id = GetBaseTitleIDWithProgramIndex(title_id, program_index);
+    const uint64_t res_title_id = GetBaseTitleIDWithProgramIndex(title_id, program_index);
 
     return OpenPatchedRomFS(res_title_id, type);
 }
@@ -67,6 +80,8 @@ VirtualFile RomFSFactory::Open(uint64_t title_id, StorageId storage, LoaderConte
 
 std::shared_ptr<NCA> RomFSFactory::GetEntry(uint64_t title_id, StorageId storage, LoaderContentRecordType type) const 
 {
+    if (provider_owner && provider_owner->OwnsTitle(title_id))
+        return provider_owner->GetEntryNCA(title_id,type);
     switch (storage) {
     case StorageId::None:
         return content_provider.GetEntryNCA(title_id, type);
@@ -106,6 +121,13 @@ IVirtualFile * RomFsControllerImpl::OpenRomFSCurrentProcess()
 IVirtualFile * RomFsControllerImpl::PatchBaseNca(uint64_t title_id, StorageId storage_id, LoaderContentRecordType type, IVirtualFile & base_romfs)
 {
     std::shared_ptr<FileSys::NCA> base = m_factory->GetEntry(title_id, storage_id, type);
+    if (m_loader.GetContentProvider().OwnsTitle(title_id)) {
+        if (!base || !base->RomFS()) return nullptr;
+        // The owner (an NX archive) resolved the update; the user's LayeredFS mods still apply.
+        const FileSys::PatchManager pm(title_id, m_loader.GetFileSystemController(), m_loader.GetContentProvider());
+        FileSys::VirtualFile resolved=pm.PatchRomFS(nullptr, base->RomFS(), type, nullptr, true, false);
+        return std::make_unique<VirtualFileImpl>(resolved).release();
+    }
     const FileSys::PatchManager pm(title_id, m_loader.GetFileSystemController(), m_loader.GetContentProvider());
     FileSys::VirtualFile vf_romfs = std::make_shared<VfsVirtualFile>(base_romfs.Duplicate());
     FileSys::VirtualFile patched_romfs = pm.PatchRomFS(base.get(), vf_romfs, type);

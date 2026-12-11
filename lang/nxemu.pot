@@ -55,6 +55,7 @@ msgstr ""
 
 #: src/nxemu/ui/assets/about_dialog.rml
 #: src/nxemu/ui/views/message_dialog.cpp
+#: src/nxemu/ui/views/software_keyboard.cpp
 #: src/android/app/src/main/java/org/nxemu/ui/main/FirmwareInstallFlow.kt
 #: src/android/app/src/main/java/org/nxemu/ui/main/GameDataActions.kt
 #: src/android/app/src/main/java/org/nxemu/ui/main/MainActivity.kt
@@ -133,7 +134,15 @@ msgid "A game is running: what is greyed out cannot change until it stops."
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Accuracy and speed"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
 msgid "Applets"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Performance overlay"
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
@@ -141,29 +150,7 @@ msgid "Log"
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Picture"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
 #: src/nxemu/ui/views/main_window.cpp
-#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
-msgid "Anti-aliasing"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Smooths jagged edges."
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
-msgid "Anisotropic filtering"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Keeps textures sharp seen at a slant."
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "Accuracy"
 msgstr ""
@@ -182,6 +169,33 @@ msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
 msgid "Even when the speed is not limited."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/nxemu/ui/views/main_window.cpp
+#: src/nxemu/ui/views/scaling_filters.h
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Performance"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Keep the graphics device busy"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "So that it does not slow its clock. Uses more power."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Fast GPU time"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Most games then draw their highest resolution."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Games that lower their resolution when the chip is slow are told it is fast."
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
@@ -213,15 +227,16 @@ msgid "How much of it games may take."
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Graphics API"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Takes effect at the next game start."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/nxemu/ui/views/main_window.cpp
 msgid "Shaders"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Shader warmup mode"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Prepare the first shaders before starting, then the rest in the background. Applies on the next game start."
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
@@ -246,37 +261,11 @@ msgid "Needed to export a shader profile of what you played. Off saves a little 
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Build shaders in the background"
+msgid "Async shader compilation"
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Less stutter; things can show late. A hack."
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-#: src/nxemu/ui/views/main_window.cpp
-#: src/nxemu/ui/views/scaling_filters.h
-msgid "Performance"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Keep the graphics device busy"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "So that it does not slow its clock. Uses more power."
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Fast GPU time"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Most games then draw their highest resolution."
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Games that lower their resolution when the chip is slow are told it is fast."
+msgid "Compiles shaders in the background to reduce stutter; some objects may pop in late."
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
@@ -309,6 +298,15 @@ msgid "On, games run at the speed chosen: 100% is the speed of the console."
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Airplane mode"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Off: games and applets can use the internet."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
 msgid "Audio"
 msgstr ""
 
@@ -318,14 +316,6 @@ msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
 msgid "Where the sound of games is played."
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Output mode"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Surround needs speakers that play it."
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
@@ -373,6 +363,14 @@ msgid "Every change is sent: some controllers lag."
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Direct keyboard access"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Games and mods that read a keyboard see your keys."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
 msgid "Behaviour"
 msgstr ""
 
@@ -412,26 +410,6 @@ msgid "Off, they act as their defaults; what you set is kept for when they are e
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "NXShader"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Minimum initial pipelines"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Default: 512. Both minimums must be reached unless every pipeline is ready."
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Minimum initial time (seconds)"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Default: 60. Continue preparing shaders for this long, then compile the remainder in the background."
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
 msgid "Video decoding"
 msgstr ""
 
@@ -448,63 +426,6 @@ msgid "Shaders load faster with some drivers."
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Rendering"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Memory reads"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "How carefully the chip reads what games write."
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Command synchronization"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Keeps the order games give their commands in."
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Slower, and steadier. Off, some games show faults, hang or crash."
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Fast readback"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Lets games read what the chip drew without waiting for it."
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Needs High or Extreme accuracy. Much faster in some games, keeping High drawing. What games read can be a frame late."
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
-msgid "Reactive flushing"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Brings memory up to date when it is read."
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "More exact than guessing ahead when it will be read."
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Barrier feedback loops"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Draws transparent things right in some games."
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
 #: src/nxemu/ui/views/advanced_dialog.cpp
 msgid "Processor"
 msgstr ""
@@ -515,14 +436,6 @@ msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
 msgid "How the game's code is run."
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "Processor accuracy"
-msgstr ""
-
-#: src/nxemu/ui/assets/advanced_dialog.rml
-msgid "For the engine that translates the code."
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
@@ -570,6 +483,262 @@ msgid "Needs multicore."
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "On Custom, choose each behavior below; the other levels show what they turn on."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Check GPU-modified textures"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Asks the texture cache before reading memory the chip may have drawn to."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Wait for asynchronous flushes"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Waits until the chip has written back the memory a game asks for."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Precise occlusion queries"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Counts the samples drawn instead of only whether any were."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Accurate conditional rendering"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Waits for the result a conditional draw depends on."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Resume query counters"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Keeps counting queries across command buffers."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Use calculated index bounds"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Works out which vertices an indexed draw uses."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Safe memory reads"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Brings memory up to date before the chip reads commands from it."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Exact readback"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Games read what the chip drew only once it is done. Off is faster, but can be a frame late."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Fences wait for GPU thread"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Games see their work as done only once the GPU thread reaches it. Off is faster, but a game can read results or reuse memory too soon."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Patches wait for GPU fences"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Game patches that wait for GPU work see it as done only once its fence signals, after any readback it needs. Off is faster, but a patch can read results too soon."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Memory reads"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "How carefully the chip reads what games write."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Processor accuracy"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "For the engine that translates the code."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Speed hacks"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "On, these settings can gain FPS, but can cause halos or corruption in some games. Turn one off in the settings of a game that shows it; some games have it off already."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Readbacks in the background"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Can gain FPS, but can cause halos or corruption in some games."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Needs Vulkan and reactive flushing. Off is exact: games wait for the GPU copies they will read. On, they go on while the GPU copies; some games read too early and see an old value. Query results stay protected either way."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Skip pending readback waits"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Can gain FPS when games read GPU buffers every frame, but may read 1-frame-old data."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Needs Vulkan, reactive flushing, and background readbacks on x64. On, skips CPU read-fault waits on pending buffer and image downloads without delaying fences, while keeping store ordering, query results, and exact GPU readback synchronized."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Fast shader math"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Allows faster floating-point math in Vulkan fragment and compute shaders."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Needs Vulkan. On, relaxes strict IEEE float controls and allows FMA contraction in fragment and compute shaders while keeping vertex depth invariant. Can speed up mobile, integrated, and Apple GPUs. Takes effect when a game starts."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Skip occlusion waits"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Draws instead of waiting for the GPU's occlusion result. Can draw hidden objects."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Needs Vulkan. Only matters on GPUs without conditional rendering, such as Adreno and Apple GPUs: a conditional draw whose result the GPU has not written yet is drawn instead of stalling the frame. Takes effect when a game starts."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Untracked shader writes"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Skips reading back buffers a shader only might write."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Fixes games that fill such buffers while the chip uses them. A game that reads one back can see an old value. Takes effect when a game starts."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Skip feedback loop barriers"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Can gain FPS on mobile and Apple GPUs, but can break transparent effects in some games."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Off by default for accurate blending. On skips self-dependency barriers that can stall tiled GPUs. Takes effect when a game starts."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Native Zstd decompression"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Decodes Zstd game data on the host CPU instead of emulating it."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Applies to JIT emulation when a game starts. Faster loading and fewer streaming stutters; falls back to the game's decoder on errors."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Synchronization"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Command synchronization"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Keeps the order games give their commands in."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Slower, and steadier. Off, some games show faults, hang or crash."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Split GPU thread"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Reads the game commands on one thread and draws on another."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Faster. Off, one thread does both, as older versions did. Takes effect when a game starts."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Strict compute ordering"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Waits for every compute shader before reading the next commands."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Slower. Off, NXEmu waits only for the shaders that may write the commands, and turns this on by itself when a game needs it."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Reactive flushing"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Brings memory up to date when it is read."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "More exact than guessing ahead when it will be read."
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
 msgid "Amiibo editor"
 msgstr ""
 
@@ -582,6 +751,7 @@ msgid "Data erase"
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/nxemu/ui/views/applet_message.cpp
 msgid "Error"
 msgstr ""
 
@@ -631,6 +801,101 @@ msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
 msgid "My page"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/nxemu/ui/views/performance_overlay.cpp
+msgid "Frame time"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/nxemu/ui/views/performance_overlay.cpp
+msgid "Longest frame"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/nxemu/ui/views/performance_overlay.cpp
+msgid "Emulation speed"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/nxemu/ui/views/performance_overlay.cpp
+msgid "History"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/nxemu/ui/views/performance_overlay.cpp
+msgid "Lowest, average and highest"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/nxemu/ui/views/performance_overlay.cpp
+msgid "Frame time history"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "1% and 0.1% lows"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "GPU time per frame"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Computer"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Processor use"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Memory use"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Graphics card use"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "System use"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Hardware names"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/nxemu/ui/assets/general_dialog.rml
+msgid "Display"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Layout"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Compact uses the original performance bar"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+#: src/nxemu/ui/assets/main_window.rml
+#: src/nxemu/ui/views/main_window.cpp
+#: src/android/app/src/main/jni/ui/ui_activity.cpp
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Size"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "Measures per second"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "History length"
+msgstr ""
+
+#: src/nxemu/ui/assets/advanced_dialog.rml
+msgid "How many measures the history shows"
 msgstr ""
 
 #: src/nxemu/ui/assets/advanced_dialog.rml
@@ -699,7 +964,7 @@ msgstr ""
 #: src/nxemu/ui/assets/main_window.rml
 #: src/nxemu/ui/assets/profiles_dialog.rml
 #: src/nxemu/ui/views/firmware_dialog.cpp
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
+#: src/nxemu/ui/views/shader_import_dialog.cpp
 msgid "Close"
 msgstr ""
 
@@ -769,7 +1034,10 @@ msgstr ""
 
 #: src/nxemu/ui/assets/controller_dialog.rml
 #: src/nxemu/ui/assets/firmware_dialog.rml
+#: src/nxemu/ui/assets/shader_import_dialog.rml
 #: src/nxemu/ui/assets/shader_profile_dialog.rml
+#: src/nxemu/ui/views/shader_import_dialog.cpp
+#: src/nxemu/ui/views/software_keyboard.cpp
 #: src/android/app/src/main/java/org/nxemu/ui/main/FirmwareInstallFlow.kt
 #: src/android/app/src/main/java/org/nxemu/ui/main/MainActivity.kt
 #: src/android/app/src/main/java/org/nxemu/ui/settings/InputMappingSession.kt
@@ -777,6 +1045,8 @@ msgid "Cancel"
 msgstr ""
 
 #: src/nxemu/ui/assets/controller_dialog.rml
+#: src/nxemu/ui/assets/shader_profile_dialog.rml
+#: src/nxemu/ui/views/shader_profile_dialog.cpp
 msgid "Save"
 msgstr ""
 
@@ -822,7 +1092,7 @@ msgid "Firmware file"
 msgstr ""
 
 #: src/nxemu/ui/assets/firmware_dialog.rml
-msgid "A .zip archive, or a .dxci game card image that carries an update"
+msgid "A .zip archive, a firmware .dnsp, or a .dxci game card image that carries an update"
 msgstr ""
 
 #: src/nxemu/ui/assets/firmware_dialog.rml
@@ -865,10 +1135,6 @@ msgstr ""
 
 #: src/nxemu/ui/assets/firmware_dialog.rml
 msgid "Choose another source"
-msgstr ""
-
-#: src/nxemu/ui/assets/general_dialog.rml
-msgid "Display"
 msgstr ""
 
 #: src/nxemu/ui/assets/general_dialog.rml
@@ -915,11 +1181,22 @@ msgid "Resolution"
 msgstr ""
 
 #: src/nxemu/ui/assets/general_dialog.rml
-msgid "Window filter"
+#: src/nxemu/ui/assets/main_window.rml
+msgid "Graphics profile"
 msgstr ""
 
 #: src/nxemu/ui/assets/general_dialog.rml
-msgid "How the picture is fitted to the window."
+msgid "Performance, Balanced, or your custom filter settings."
+msgstr ""
+
+#: src/nxemu/ui/assets/general_dialog.rml
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Makes details stand out. Set to 0% to turn it off."
+msgstr ""
+
+#: src/nxemu/ui/assets/general_dialog.rml
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Contrast (CAS)"
 msgstr ""
 
 #: src/nxemu/ui/assets/general_dialog.rml
@@ -934,16 +1211,23 @@ msgstr ""
 
 #: src/nxemu/ui/assets/general_dialog.rml
 #: src/nxemu/ui/views/main_window.cpp
+msgid "Upscaling filter"
+msgstr ""
+
+#: src/nxemu/ui/assets/general_dialog.rml
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Makes details stand out with supported filters. Set to 0% to turn it off."
+msgstr ""
+
+#: src/nxemu/ui/assets/general_dialog.rml
+#: src/nxemu/ui/views/main_window.cpp
 msgid "Downscaling filter"
 msgstr ""
 
 #: src/nxemu/ui/assets/general_dialog.rml
 #: src/nxemu/ui/views/main_window.cpp
-msgid "Contrast (CAS)"
-msgstr ""
-
-#: src/nxemu/ui/assets/general_dialog.rml
-msgid "Optional sharpening at 1:1 and when downscaling; also with Nearest, Bilinear or Catmull-Rom upscaling. Off at 0%."
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Anti-aliasing"
 msgstr ""
 
 #: src/nxemu/ui/assets/general_dialog.rml
@@ -1045,11 +1329,19 @@ msgid "Search games..."
 msgstr ""
 
 #: src/nxemu/ui/assets/main_window.rml
+msgid "Clear search"
+msgstr ""
+
+#: src/nxemu/ui/assets/main_window.rml
 msgid "Sort games"
 msgstr ""
 
 #: src/nxemu/ui/assets/main_window.rml
 msgid "Icon size"
+msgstr ""
+
+#: src/nxemu/ui/assets/main_window.rml
+msgid "Fit to width"
 msgstr ""
 
 #: src/nxemu/ui/assets/main_window.rml
@@ -1113,13 +1405,6 @@ msgid "Format"
 msgstr ""
 
 #: src/nxemu/ui/assets/main_window.rml
-#: src/nxemu/ui/views/main_window.cpp
-#: src/android/app/src/main/jni/ui/ui_activity.cpp
-#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
-msgid "Size"
-msgstr ""
-
-#: src/nxemu/ui/assets/main_window.rml
 msgid "Actions"
 msgstr ""
 
@@ -1128,12 +1413,21 @@ msgid "Select a game to see its details."
 msgstr ""
 
 #: src/nxemu/ui/assets/main_window.rml
+msgid "Copy the title ID"
+msgstr ""
+
+#: src/nxemu/ui/assets/main_window.rml
 #: src/nxemu/ui/views/game_details_panel.cpp
 msgid "Reading game information"
 msgstr ""
 
 #: src/nxemu/ui/assets/main_window.rml
+#: src/nxemu/ui/views/main_window.cpp
 msgid "Configure"
+msgstr ""
+
+#: src/nxemu/ui/assets/main_window.rml
+msgid "Folders"
 msgstr ""
 
 #. shown beside the controller's buttons, as in "(A) Play (X) Options".
@@ -1141,21 +1435,6 @@ msgstr ""
 #: src/nxemu/ui/views/main_window.cpp
 #: src/android/app/src/main/jni/ui/ui_activity.cpp
 msgid "Play"
-msgstr ""
-
-#: src/nxemu/ui/assets/main_window.rml
-msgid "Saves"
-msgstr ""
-
-#: src/nxemu/ui/assets/main_window.rml
-#: src/nxemu/ui/views/main_window.cpp
-msgid "Cache"
-msgstr ""
-
-#: src/nxemu/ui/assets/main_window.rml
-#: src/nxemu/ui/views/game_details_panel.cpp
-#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
-msgid "Mods"
 msgstr ""
 
 #: src/nxemu/ui/assets/main_window.rml
@@ -1174,7 +1453,8 @@ msgid "Paused"
 msgstr ""
 
 #: src/nxemu/ui/assets/main_window.rml
-msgid "Console mode: on the television (1080p), or handheld (720p)"
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Console mode and resolution scale"
 msgstr ""
 
 #: src/nxemu/ui/assets/main_window.rml
@@ -1182,7 +1462,12 @@ msgid "Game image resolution before display scaling"
 msgstr ""
 
 #: src/nxemu/ui/assets/main_window.rml
-msgid "Graphics profile"
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Cheats"
+msgstr ""
+
+#: src/nxemu/ui/assets/main_window.rml
+msgid "Speed settings"
 msgstr ""
 
 #: src/nxemu/ui/assets/main_window.rml
@@ -1218,6 +1503,7 @@ msgid "Background"
 msgstr ""
 
 #: src/nxemu/ui/assets/profiles_dialog.rml
+#: src/nxemu/ui/views/software_keyboard.cpp
 #: src/android/app/src/main/jni/ui/ui_activity.cpp
 msgid "Back"
 msgstr ""
@@ -1272,43 +1558,22 @@ msgstr ""
 msgid "Delete"
 msgstr ""
 
-#: src/nxemu/ui/assets/shader_profile_dialog.rml
-#: src/nxemu/ui/views/main_window.cpp
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Shader profile"
+#: src/nxemu/ui/assets/shader_import_dialog.rml
+#: src/nxemu/ui/views/shader_import_dialog.cpp
+msgid "Import shaders"
 msgstr ""
 
 #: src/nxemu/ui/assets/shader_profile_dialog.rml
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Game versions"
-msgstr ""
-
-#: src/nxemu/ui/assets/shader_profile_dialog.rml
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "About this profile"
-msgstr ""
-
-#: src/nxemu/ui/assets/shader_profile_dialog.rml
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Game completed"
-msgstr ""
-
-#: src/nxemu/ui/assets/shader_profile_dialog.rml
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Profile version"
-msgstr ""
-
-#: src/nxemu/ui/assets/shader_profile_dialog.rml
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Description"
-msgstr ""
-
-#: src/nxemu/ui/assets/shader_profile_dialog.rml
-msgid "Choose file"
+msgid "Export shaders"
 msgstr ""
 
 #: src/nxemu/ui/emulation/emulator_session.cpp
 msgid "Stop the current game before opening another one."
+msgstr ""
+
+#: src/nxemu/ui/emulation/emulator_session.cpp
+msgid "Stop the current game before importing shaders."
 msgstr ""
 
 #: src/nxemu/ui/emulation/emulator_session.cpp
@@ -1317,6 +1582,10 @@ msgstr ""
 
 #: src/nxemu/ui/emulation/emulator_session.cpp
 msgid "Required modules failed to reload after stopping the game."
+msgstr ""
+
+#: src/nxemu/ui/emulation/emulator_session.cpp
+msgid "The game path contains characters that cannot be read. Check the file name and its encoding."
 msgstr ""
 
 #: src/nxemu/ui/emulation/emulator_session.cpp
@@ -1334,6 +1603,20 @@ msgid ""
 "This game has no usable executable (ExeFS).\n"
 "\n"
 "If this copy requires an update, add its folder in Settings > Game directories, then enable the update in the game's details. If an update is already enabled, check that its files are complete and readable.\n"
+"\n"
+"Game: %1"
+msgstr ""
+
+#: src/nxemu/ui/emulation/emulator_session.cpp
+msgid ""
+"A game content file has an invalid or unreadable NCA header or filesystem. Check the base game and update files.\n"
+"\n"
+"Game: %1"
+msgstr ""
+
+#: src/nxemu/ui/emulation/emulator_session.cpp
+msgid ""
+"This package has no usable base program. Select the base game, and keep its required update enabled.\n"
 "\n"
 "Game: %1"
 msgstr ""
@@ -1599,51 +1882,16 @@ msgstr ""
 #: src/nxemu/ui/views/advanced_dialog.cpp
 #: src/nxemu/ui/views/main_window.cpp
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
-msgid "None"
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "The picture as the game draws it."
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "Light work, a little blur. The steadier picture at low resolutions."
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "Intel CMAA2 compute anti-aliasing. Vulkan only."
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "Morphological anti-aliasing with three graphics passes."
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "The best picture, for more work."
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
-#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "Automatic"
 msgstr ""
 
 #: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "Follows the resolution chosen."
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Use the recommended settings for this game."
 msgstr ""
 
 #: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "As the game asks"
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "What the console would do."
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "The sharpest. Light work for most graphics devices."
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
+#: src/nxemu/ui/views/main_window.cpp
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "Normal"
 msgstr ""
@@ -1653,6 +1901,7 @@ msgid "The fastest. Most games look right; particles often do not."
 msgstr ""
 
 #: src/nxemu/ui/views/advanced_dialog.cpp
+#: src/nxemu/ui/views/main_window.cpp
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "High"
 msgstr ""
@@ -1662,12 +1911,24 @@ msgid "What some games need to look right. Some need it from their start."
 msgstr ""
 
 #: src/nxemu/ui/views/advanced_dialog.cpp
+#: src/nxemu/ui/views/main_window.cpp
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "Extreme"
 msgstr ""
 
 #: src/nxemu/ui/views/advanced_dialog.cpp
 msgid "Slow: to look for a fault."
+msgstr ""
+
+#: src/nxemu/ui/views/advanced_dialog.cpp
+#: src/nxemu/ui/views/general_dialog.cpp
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Custom"
+msgstr ""
+
+#: src/nxemu/ui/views/advanced_dialog.cpp
+#: src/nxemu/ui/views/main_window.cpp
+msgid "The behaviors chosen in the debug settings."
 msgstr ""
 
 #: src/nxemu/ui/views/advanced_dialog.cpp
@@ -1711,6 +1972,13 @@ msgid "No stutter, but textures show wrong until they are decoded."
 msgstr ""
 
 #: src/nxemu/ui/views/advanced_dialog.cpp
+#: src/nxemu/ui/views/general_dialog.cpp
+#: src/nxemu/ui/views/main_window.cpp
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "None"
+msgstr ""
+
+#: src/nxemu/ui/views/advanced_dialog.cpp
 msgid "The best picture, and the most memory."
 msgstr ""
 
@@ -1744,6 +2012,14 @@ msgstr ""
 
 #: src/nxemu/ui/views/advanced_dialog.cpp
 msgid "Takes what there is: other applications can slow down. No effect on graphics built into the processor."
+msgstr ""
+
+#: src/nxemu/ui/views/advanced_dialog.cpp
+msgid "The default on macOS. Draws with Metal directly."
+msgstr ""
+
+#: src/nxemu/ui/views/advanced_dialog.cpp
+msgid "Compatibility fallback through MoltenVK."
 msgstr ""
 
 #: src/nxemu/ui/views/advanced_dialog.cpp
@@ -1783,15 +2059,11 @@ msgid "Slower: for a game that misbehaves."
 msgstr ""
 
 #: src/nxemu/ui/views/advanced_dialog.cpp
+msgid "Fast approximation"
+msgstr ""
+
+#: src/nxemu/ui/views/advanced_dialog.cpp
 msgid "Faster, and some games break."
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "Paranoid"
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "Very slow: to look for a fault."
 msgstr ""
 
 #: src/nxemu/ui/views/advanced_dialog.cpp
@@ -1835,15 +2107,21 @@ msgid "The console's applet, from the installed firmware."
 msgstr ""
 
 #: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "Full warmup (default)"
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "Progressive (experimental)"
+msgid "Compact"
 msgstr ""
 
 #: src/nxemu/ui/views/advanced_dialog.cpp
 msgid "None (no sound)"
+msgstr ""
+
+#: src/nxemu/ui/views/advanced_dialog.cpp
+#: src/nxemu/ui/views/main_window.cpp
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Use system setting"
+msgstr ""
+
+#: src/nxemu/ui/views/advanced_dialog.cpp
+msgid "As chosen in the settings of NXEmu."
 msgstr ""
 
 #: src/nxemu/ui/views/advanced_dialog.cpp
@@ -1873,30 +2151,6 @@ msgstr ""
 
 #: src/nxemu/ui/views/advanced_dialog.cpp
 msgid "Games play on the default of the computer until it is back."
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "Stereo"
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "Two channels: headphones and most speakers."
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "Surround"
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "Six channels, for speakers set around the room."
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "Mono"
-msgstr ""
-
-#: src/nxemu/ui/views/advanced_dialog.cpp
-msgid "One channel."
 msgstr ""
 
 #: src/nxemu/ui/views/advanced_dialog.cpp
@@ -2115,7 +2369,17 @@ msgid "No firmware found there"
 msgstr ""
 
 #: src/nxemu/ui/views/firmware_dialog.cpp
-msgid "Choose a firmware .zip archive, a .dxci game card image that carries an update, or a folder of the firmware's .nca files."
+msgid "Choose a firmware .zip archive, a firmware .dnsp, a .dxci game card image that carries an update, or a folder of the firmware's .nca files."
+msgstr ""
+
+#: src/nxemu/ui/views/firmware_dialog.cpp
+#: src/android/app/src/main/java/org/nxemu/ui/main/FirmwareInstallFlow.kt
+msgid "This firmware is encrypted"
+msgstr ""
+
+#: src/nxemu/ui/views/firmware_dialog.cpp
+#: src/android/app/src/main/java/org/nxemu/ui/main/FirmwareInstallFlow.kt
+msgid "NXEmu installs decrypted firmware only. Decrypt it first, then install it again."
 msgstr ""
 
 #: src/nxemu/ui/views/firmware_dialog.cpp
@@ -2171,6 +2435,7 @@ msgid "The package holds firmware %1, and firmware %2 is installed. Installing t
 msgstr ""
 
 #: src/nxemu/ui/views/firmware_dialog.cpp
+#: src/nxemu/ui/views/main_window.cpp
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "Firmware"
 msgstr ""
@@ -2199,6 +2464,7 @@ msgstr ""
 
 #: src/nxemu/ui/views/firmware_dialog.cpp
 #: src/nxemu/ui/views/main_window.cpp
+#: src/nxemu/ui/views/shader_import_dialog.cpp
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
 #: src/android/app/src/main/java/org/nxemu/ui/main/FirmwareInstallFlow.kt
 msgid "%1 of %2"
@@ -2235,6 +2501,12 @@ msgid "DLC"
 msgstr ""
 
 #: src/nxemu/ui/views/game_details_panel.cpp
+#: src/nxemu/ui/views/main_window.cpp
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Mods"
+msgstr ""
+
+#: src/nxemu/ui/views/game_details_panel.cpp
 msgid "Only the running game can be configured"
 msgstr ""
 
@@ -2243,23 +2515,7 @@ msgid "Settings for this game only"
 msgstr ""
 
 #: src/nxemu/ui/views/game_details_panel.cpp
-msgid "This game has not saved anything yet"
-msgstr ""
-
-#: src/nxemu/ui/views/game_details_panel.cpp
-msgid "Opens the folder this game saves in"
-msgstr ""
-
-#: src/nxemu/ui/views/game_details_panel.cpp
-msgid "This game has no shader cache yet"
-msgstr ""
-
-#: src/nxemu/ui/views/game_details_panel.cpp
-msgid "Opens the folder of this game's shader cache"
-msgstr ""
-
-#: src/nxemu/ui/views/game_details_panel.cpp
-msgid "Opens the folder this game's mods go in"
+msgid "Open game and shader profile folders"
 msgstr ""
 
 #: src/nxemu/ui/views/game_details_panel.cpp
@@ -2267,8 +2523,11 @@ msgid "Add-ons cannot change while a game is running"
 msgstr ""
 
 #: src/nxemu/ui/views/game_details_panel.cpp
-#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
-msgid "Add-on content"
+msgid "On: click to turn it off"
+msgstr ""
+
+#: src/nxemu/ui/views/game_details_panel.cpp
+msgid "Off: click to turn it on"
 msgstr ""
 
 #: src/nxemu/ui/views/game_details_panel.cpp
@@ -2398,6 +2657,10 @@ msgid "%1 (native)"
 msgstr ""
 
 #: src/nxemu/ui/views/general_dialog.cpp
+msgid "Uses your custom upscaling, downscaling, and anti-aliasing filters."
+msgstr ""
+
+#: src/nxemu/ui/views/general_dialog.cpp
 #: src/nxemu/ui/views/main_window.cpp
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "Gaussian"
@@ -2408,6 +2671,16 @@ msgstr ""
 #: src/nxemu/ui/views/scaling_filters.h
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "Bilinear"
+msgstr ""
+
+#: src/nxemu/ui/views/general_dialog.cpp
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Makes a large picture smaller with very little graphics work."
+msgstr ""
+
+#: src/nxemu/ui/views/general_dialog.cpp
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Smooths jagged edges when making a large picture smaller."
 msgstr ""
 
 #: src/nxemu/ui/views/general_dialog.cpp
@@ -2493,18 +2766,59 @@ msgid "Opening the game..."
 msgstr ""
 
 #: src/nxemu/ui/views/loading_screen.cpp
-msgid "Reading and verifying NXShader"
+msgid "Shaders are not recorded while mods or cheats are active."
 msgstr ""
 
 #: src/nxemu/ui/views/loading_screen.cpp
-msgid "Importing NXShader"
+#: src/nxemu/ui/views/shader_import_dialog.cpp
+msgid "About %1 s remaining"
 msgstr ""
 
 #: src/nxemu/ui/views/loading_screen.cpp
-msgid "Compiling NXShader"
+#: src/nxemu/ui/views/shader_import_dialog.cpp
+msgid "About %1 min remaining"
 msgstr ""
 
 #: src/nxemu/ui/views/loading_screen.cpp
+msgid "Estimating time remaining..."
+msgstr ""
+
+#: src/nxemu/ui/views/loading_screen.cpp
+msgid "Play now, finish in the background"
+msgstr ""
+
+#: src/nxemu/ui/views/loading_screen.cpp
+msgid "Starting the game..."
+msgstr ""
+
+#: src/nxemu/ui/views/loading_screen.cpp
+msgid "Wait %1 s to play now"
+msgstr ""
+
+#: src/nxemu/ui/views/loading_screen.cpp
+msgid "Wait %1 min to play now"
+msgstr ""
+
+#: src/nxemu/ui/views/loading_screen.cpp
+msgid "Preparing the first shaders..."
+msgstr ""
+
+#: src/nxemu/ui/views/loading_screen.cpp
+#: src/nxemu/ui/views/shader_import_dialog.cpp
+msgid "Reading and verifying shaders"
+msgstr ""
+
+#: src/nxemu/ui/views/loading_screen.cpp
+#: src/nxemu/ui/views/shader_import_dialog.cpp
+msgid "Importing shaders"
+msgstr ""
+
+#: src/nxemu/ui/views/loading_screen.cpp
+msgid "Compiling imported shaders"
+msgstr ""
+
+#: src/nxemu/ui/views/loading_screen.cpp
+#: src/nxemu/ui/views/main_window.cpp
 msgid "Preparing shaders"
 msgstr ""
 
@@ -2547,18 +2861,47 @@ msgid "NXEmu - Exit"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
+msgid "Follows the accuracy chosen in the settings."
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Faster. Some effects can be missing or flicker."
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Closer to the console, slower in some games."
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Use stricter synchronization for troubleshooting."
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "The cheat files could not be reloaded. Check the log for details."
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Reload cheats"
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+#: src/nxemu/ui/views/shader_profile_dialog.cpp
+msgid "NXEmu shaders"
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
 msgid ""
-"Clear the shader cache for %1?\n"
+"Delete all shaders for %1, including the ones you recorded and imported?\n"
 "\n"
-"Shaders will be rebuilt the next time you play."
+"The game will stutter while its shaders are built again. Export them first to keep them."
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
-msgid "Clear cache"
+msgid "Reset shaders"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
-msgid "Could not clear the cache: %1"
+msgid "Could not delete the shaders: %1"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
@@ -2658,22 +3001,6 @@ msgid "Window size"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
-msgid "Measures per second"
-msgstr ""
-
-#: src/nxemu/ui/views/main_window.cpp
-msgid "History length"
-msgstr ""
-
-#: src/nxemu/ui/views/main_window.cpp
-msgid "How many measures the history shows"
-msgstr ""
-
-#: src/nxemu/ui/views/main_window.cpp
-msgid "Performance overlay"
-msgstr ""
-
-#: src/nxemu/ui/views/main_window.cpp
 msgid "&Emulation"
 msgstr ""
 
@@ -2704,7 +3031,11 @@ msgid "No game matches your search."
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
-msgid "No game directory yet."
+msgid "No game directory configured yet."
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Add a game directory"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
@@ -2721,11 +3052,16 @@ msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
 #: src/nxemu/ui/views/scaling_filters.h
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "Balanced"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
-msgid "Custom"
+msgid "They apply at once while a game runs: change them to compare the speed."
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Changed from the defaults."
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
@@ -2733,7 +3069,11 @@ msgid "First layer"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
-msgid "Resolution scale: higher values give a sharper picture but need more graphics power."
+msgid "Docked: on the television (1080p). Handheld: 720p."
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Scale: higher values give a sharper picture but need more graphics power."
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
@@ -2749,27 +3089,51 @@ msgid "The profile games start as: its saves are the ones used"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
+msgid "Stereo is forced. Click to allow surround."
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Surround: the output device plays 5.1 sound."
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Click to force stereo."
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Surround: the output device plays stereo only, so surround sound is mixed down to two channels."
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "This game sends stereo sound."
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
 msgid "Start Game"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
-msgid "Open NXShader folder"
+msgid "Hide details"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
-msgid "Export shader profile"
+msgid "Show details"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
-msgid "Import shader profile"
+msgid "Import..."
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Export..."
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Reset..."
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
 msgid "Open saves"
-msgstr ""
-
-#: src/nxemu/ui/views/main_window.cpp
-msgid "Open cache"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
@@ -2781,32 +3145,39 @@ msgid "Copy File Path"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
+msgid "No cheats for this game build"
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Enable / disable all"
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Reload cheat files"
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Show in the status bar"
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
 msgid "Manage profiles"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
-msgid "Makes details stand out. Set to 0% to turn it off."
+msgid "Saves"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
-msgid "Makes a large picture smaller with very little graphics work."
+msgid "Shader cache"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
-msgid "Smooths jagged edges when making a large picture smaller."
+msgid "Resolution scale"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
-msgid "Upscaling filter"
-msgstr ""
-
-#: src/nxemu/ui/views/main_window.cpp
-msgid "Makes details stand out with supported filters. Set to 0% to turn it off."
-msgstr ""
-
-#: src/nxemu/ui/views/main_window.cpp
-#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
-msgid "Title ID"
+msgid "Resolution scale: higher values give a sharper picture but need more graphics power."
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
@@ -2815,6 +3186,10 @@ msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
 msgid "Switch games"
+msgstr ""
+
+#: src/nxemu/ui/views/main_window.cpp
+msgid "Shaders ready"
 msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
@@ -2831,10 +3206,6 @@ msgid "Building: %n shader"
 msgid_plural "Building: %n shaders"
 msgstr[0] ""
 msgstr[1] ""
-
-#: src/nxemu/ui/views/main_window.cpp
-msgid "Firmware: %1"
-msgstr ""
 
 #: src/nxemu/ui/views/main_window.cpp
 msgid "Unlocked, shown at the VSync setting"
@@ -2862,32 +3233,67 @@ msgstr ""
 msgid "Yes"
 msgstr ""
 
-#: src/nxemu/ui/views/performance_overlay.h
-msgid "History"
+#: src/nxemu/ui/views/mii_editor.cpp
+msgid "Mii"
 msgstr ""
 
-#: src/nxemu/ui/views/performance_overlay.h
-msgid "Lowest, average and highest"
+#: src/nxemu/ui/views/mii_editor.cpp
+msgid "A firmware is required to create or edit Miis."
 msgstr ""
 
-#: src/nxemu/ui/views/performance_overlay.h
-msgid "Frame time"
+#: src/nxemu/ui/views/mii_editor.cpp
+msgid "To create or edit Miis, install the console's firmware, then choose Real applet for Mii Edit in the Advanced settings. Continuing leaves your Miis as they are, or adds a random Mii with your profile name when the game asks for a new one."
 msgstr ""
 
-#: src/nxemu/ui/views/performance_overlay.h
-msgid "Longest frame"
+#: src/nxemu/ui/views/mii_editor.cpp
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+#: src/android/app/src/main/java/org/nxemu/ui/settings/OverlayLayoutActivity.kt
+msgid "Done"
 msgstr ""
 
-#: src/nxemu/ui/views/performance_overlay.h
-msgid "Emulation speed"
+#: src/nxemu/ui/views/applet_message.cpp
+msgid "An error has occurred."
 msgstr ""
 
-#: src/nxemu/ui/views/performance_overlay.h
-msgid "Processor use"
+#: src/nxemu/ui/views/applet_message.cpp
+msgid "Error Code: %1"
 msgstr ""
 
-#: src/nxemu/ui/views/performance_overlay.h
-msgid "Memory use"
+#: src/nxemu/ui/views/applet_message.cpp
+msgid "Error occurred on %1"
+msgstr ""
+
+#. TRANSLATORS: strftime format of the date and time an error occurred.
+#: src/nxemu/ui/views/applet_message.cpp
+msgid "%m/%d/%Y %H:%M"
+msgstr ""
+
+#: src/nxemu/ui/views/performance_overlay.cpp
+msgid "1% low"
+msgstr ""
+
+#: src/nxemu/ui/views/performance_overlay.cpp
+msgid "0.1% low"
+msgstr ""
+
+#: src/nxemu/ui/views/performance_overlay.cpp
+msgid "GPU time"
+msgstr ""
+
+#: src/nxemu/ui/views/performance_overlay.cpp
+msgid "Emulator CPU"
+msgstr ""
+
+#: src/nxemu/ui/views/performance_overlay.cpp
+msgid "Emulator RAM"
+msgstr ""
+
+#: src/nxemu/ui/views/performance_overlay.cpp
+msgid "System CPU"
+msgstr ""
+
+#: src/nxemu/ui/views/performance_overlay.cpp
+msgid "System RAM"
 msgstr ""
 
 #: src/nxemu/ui/views/profiles_dialog.cpp
@@ -2911,10 +3317,12 @@ msgid "Pictures"
 msgstr ""
 
 #: src/nxemu/ui/views/scaling_filters.h
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "Favors smoother gameplay. Edges may look more jagged."
 msgstr ""
 
 #: src/nxemu/ui/views/scaling_filters.h
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "Keeps the picture sharp and smooths jagged edges, with some extra graphics work."
 msgstr ""
 
@@ -2979,124 +3387,62 @@ msgstr ""
 msgid "Inherit"
 msgstr ""
 
+#: src/nxemu/ui/views/shader_import_dialog.cpp
+msgid "These shaders are for a different game."
+msgstr ""
+
+#: src/nxemu/ui/views/shader_import_dialog.cpp
+msgid "This shader file was made by a newer version of NXEmu."
+msgstr ""
+
+#: src/nxemu/ui/views/shader_import_dialog.cpp
+msgid "This is not an NXEmu shader file."
+msgstr ""
+
+#: src/nxemu/ui/views/shader_import_dialog.cpp
+msgid "None of these shaders match your copy of the game."
+msgstr ""
+
+#: src/nxemu/ui/views/shader_import_dialog.cpp
+msgid "The import window could not be opened, so the shaders were not imported."
+msgstr ""
+
+#: src/nxemu/ui/views/shader_import_dialog.cpp
+msgid "The shaders are checked against your copy of the game, then saved. The game does not start."
+msgstr ""
+
+#: src/nxemu/ui/views/shader_import_dialog.cpp
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Recorded with %1 game versions."
+msgid "Cancelling"
+msgstr ""
+
+#: src/nxemu/ui/views/shader_import_dialog.cpp
+msgid "Finishing..."
+msgstr ""
+
+#: src/nxemu/ui/views/shader_import_dialog.cpp
+msgid "Reading the game files"
+msgstr ""
+
+#: src/nxemu/ui/views/shader_import_dialog.cpp
+#: src/nxemu/ui/views/shader_profile_dialog.cpp
+msgid "This can take a few minutes."
+msgstr ""
+
+#: src/nxemu/ui/views/shader_import_dialog.cpp
+msgid "The shaders were imported. They are built the next time the game starts."
+msgstr ""
+
+#: src/nxemu/ui/views/shader_import_dialog.cpp
+msgid "The shaders could not be imported."
 msgstr ""
 
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Made for: %1."
+msgid "These shaders cannot be exported: the game version they belong to is unknown."
 msgstr ""
 
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "%1 — %2 recipes."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Share my recordings"
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "You played the game yourself. Export what you recorded."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Complete the installed profile"
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Add what you recorded to the profile you imported, then share the result."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Turn on if you played the whole game while recording, not just a part of it."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Your own number, to tell updates of this profile apart. It is not the game version."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "(optional)"
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Players see it when they import the profile."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "For example: 1.0"
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "For example: all tracks, 200cc included"
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "All recorded versions"
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "What do you want to share?"
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Select a profile. NXEmu verifies it against your local game before prewarming at game startup."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Choose profile"
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Your recordings become a small file you can share. It lists the shaders to prepare; their code is read from each player's own copy of the game."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "No identified recording is available. Play with collection enabled, stop the game, then export."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Recorded version: %1"
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "%1 recordings have missing or invalid version metadata and cannot be exported."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Export"
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Profile selected. Local shaders will be verified when the game starts."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Game completed: recorded over the whole game."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "%1 graphics recipes, %2 compute recipes."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Start game"
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "One shader profile is ready."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "%1 shader profiles are ready."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "installed profile"
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "%1 graphics, %2 compute recipes, %3"
+msgid "Nothing has been recorded for this game yet. Shaders are not recorded while mods or cheats are active."
 msgstr ""
 
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
@@ -3104,59 +3450,39 @@ msgid "Saved in %1"
 msgstr ""
 
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "%1 and %2 share %3 % of their shaders."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "They are saved in one file. A version only gets its own file if the file would become too large."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Only this version is exported."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Your recordings are added to the installed profile."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "The profile version (32 characters) or the description (1024 characters) is too long, or has a line break."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
 msgid "Identifying recorded game version"
 msgstr ""
 
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "The installed profile cannot be read and was not included."
+msgid "%1 starts a new file: combined with the previous versions, the file would be too large."
 msgstr ""
 
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "The installed profile is too large to be completed; your recordings were exported in a new file."
+msgid "%1 was not included: %2"
 msgstr ""
 
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "%1 starts a new file: combined with the previous versions, the profile would exceed its limits."
+msgid "Some shaders were not included: the game version they belong to is unknown."
 msgstr ""
 
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Choose the folder for the %1 shader profiles"
+msgid "Predicted shaders left out, imported but never used in play: %1"
 msgstr ""
 
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Replace these existing shader profiles?"
+msgid "Choose the folder for the %1 shader files"
 msgstr ""
 
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Replace shader profiles"
+msgid "Replace these existing shader files?"
 msgstr ""
 
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "The profile could not be imported"
+msgid "Replace shader files"
 msgstr ""
 
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "The profile could not be exported"
+msgid "The shaders could not be exported"
 msgstr ""
 
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
@@ -3172,11 +3498,11 @@ msgid "Preparing the recipes"
 msgstr ""
 
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Compressing the profile"
+msgid "Compressing the shaders"
 msgstr ""
 
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Saving the profile"
+msgid "Saving the shaders"
 msgstr ""
 
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
@@ -3204,15 +3530,39 @@ msgid "%1 resources examined"
 msgstr ""
 
 #: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "This can take a few minutes."
-msgstr ""
-
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
 msgid "%1 of %2 shaders found (%3 %)"
 msgstr ""
 
-#: src/nxemu/ui/views/shader_profile_dialog.cpp
-msgid "Cancelling"
+#: src/nxemu/ui/views/software_keyboard.cpp
+msgid "Select Keyboard"
+msgstr ""
+
+#: src/nxemu/ui/views/software_keyboard.cpp
+msgid "Return"
+msgstr ""
+
+#: src/nxemu/ui/views/software_keyboard.cpp
+msgid "Space"
+msgstr ""
+
+#: src/nxemu/ui/views/software_keyboard.cpp
+msgid "Caps Lock Off"
+msgstr ""
+
+#: src/nxemu/ui/views/software_keyboard.cpp
+msgid "Caps Lock"
+msgstr ""
+
+#: src/nxemu/ui/views/software_keyboard.cpp
+msgid "Shift"
+msgstr ""
+
+#: src/nxemu/ui/views/software_keyboard.cpp
+msgid "Enter"
+msgstr ""
+
+#: src/android/app/src/main/jni/ui/ui_activity.cpp
+msgid "Select"
 msgstr ""
 
 #: src/nxemu/ui/views/volume_control.cpp
@@ -3309,10 +3659,6 @@ msgid "Search games"
 msgstr ""
 
 #: src/android/app/src/main/jni/ui/ui_activity.cpp
-msgid "Select"
-msgstr ""
-
-#: src/android/app/src/main/jni/ui/ui_activity.cpp
 msgid "Tap a game to play it, hold it for its options"
 msgstr ""
 
@@ -3382,7 +3728,7 @@ msgid "No games found"
 msgstr ""
 
 #: src/android/app/src/main/jni/ui/ui_activity.cpp
-msgid "No .nro, .dxci, or .dnsp files were found in your folders."
+msgid "No .nx, .nro, .dxci, or .dnsp files were found in your folders."
 msgstr ""
 
 #: src/android/app/src/main/jni/ui/ui_activity.cpp
@@ -3510,6 +3856,14 @@ msgid "Double speed"
 msgstr ""
 
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "As chosen in the system settings"
+msgstr ""
+
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Use the recommended settings for this game"
+msgstr ""
+
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "Fastest. Works well for most games"
 msgstr ""
 
@@ -3599,6 +3953,10 @@ msgstr ""
 
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "Smoother edges than FXAA. Costs a little more"
+msgstr ""
+
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Anisotropic filtering"
 msgstr ""
 
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
@@ -3868,6 +4226,10 @@ msgid "Developer"
 msgstr ""
 
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Title ID"
+msgstr ""
+
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "File"
 msgstr ""
 
@@ -3885,6 +4247,10 @@ msgstr ""
 
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "%1 (%2)"
+msgstr ""
+
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Add-on content"
 msgstr ""
 
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
@@ -3953,6 +4319,10 @@ msgid "Higher resolution, lower performance"
 msgstr ""
 
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Faster loading on JIT; skipped under NCE"
+msgstr ""
+
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "Close the game to change resolution, the GPU driver and other options that apply when a game starts."
 msgstr ""
 
@@ -3981,6 +4351,18 @@ msgid "More accurate, costs performance"
 msgstr ""
 
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Faster Vulkan shader math; can cause glitches"
+msgstr ""
+
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Draws instead of waiting for the GPU; can draw hidden objects"
+msgstr ""
+
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
+msgid "Can gain FPS on mobile GPUs, but can break transparency"
+msgstr ""
+
+#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "Disk shader cache"
 msgstr ""
 
@@ -3997,7 +4379,7 @@ msgid "No folders yet"
 msgstr ""
 
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
-msgid "Choose a folder that contains .nro, .dxci, or .dnsp files."
+msgid "Choose a folder that contains .nx, .nro, .dxci, or .dnsp files."
 msgstr ""
 
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
@@ -4025,16 +4407,11 @@ msgid "Add another folder"
 msgstr ""
 
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
-msgid "Games in .nro, .dxci or .dnsp format"
+msgid "Games in .nx, .nro, .dxci or .dnsp format"
 msgstr ""
 
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
 msgid "Skip"
-msgstr ""
-
-#: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
-#: src/android/app/src/main/java/org/nxemu/ui/settings/OverlayLayoutActivity.kt
-msgid "Done"
 msgstr ""
 
 #: src/android/app/src/main/jni/ui/ui_settings_pages.cpp
@@ -4350,7 +4727,7 @@ msgid "Check that the file is still there and that NXEmu may read it."
 msgstr ""
 
 #: src/android/app/src/main/java/org/nxemu/ui/main/FirmwareInstallFlow.kt
-msgid "Choose a firmware .zip archive or a .dxci game card image that carries an update."
+msgid "Choose a firmware .zip archive, a firmware .dnsp, or a .dxci game card image that carries an update."
 msgstr ""
 
 #: src/android/app/src/main/java/org/nxemu/ui/main/FirmwareInstallFlow.kt

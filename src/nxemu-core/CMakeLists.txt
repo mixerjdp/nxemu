@@ -1,5 +1,6 @@
 add_library(nxemu_core STATIC
     modules/cpu_module.cpp
+    modules/input_module.cpp
     modules/loader_module.cpp
     modules/module_base.cpp
     modules/module_notification.cpp
@@ -7,6 +8,7 @@ add_library(nxemu_core STATIC
     modules/operating_system_module.cpp
     modules/system_modules.cpp
     modules/video_module.cpp
+    settings/accuracy_settings.cpp
     settings/core_settings.cpp
     settings/settings.cpp
     i18n/plural_rule.cpp

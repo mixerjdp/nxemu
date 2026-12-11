@@ -9,6 +9,7 @@
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/nca_metadata.h"
 #include "core/loader/loader.h"
+#include "core/loader/nx.h"
 #include <set>
 #include <algorithm>
 #include <cstring>
@@ -17,13 +18,9 @@
 
 void CollectUpdateVersions(const FileSys::NSP & nsp, UpdateVersionMap & versions)
 {
-    using TitleNcaMap =
-        std::map<std::pair<LoaderTitleType, LoaderContentRecordType>, std::shared_ptr<FileSys::NCA>>;
-    using NcaCollection = std::map<uint64_t, TitleNcaMap>;
-
-    for (const NcaCollection::value_type & title : nsp.GetNCAs())
+    for (const FileSys::NSP::NcaCollection::value_type & title : nsp.GetNCAs())
     {
-        for (const TitleNcaMap::value_type & entry : title.second)
+        for (const FileSys::NSP::TitleNcaMap::value_type & entry : title.second)
         {
             if (!entry.second || entry.first.second != LoaderContentRecordType::Meta)
             {
@@ -68,14 +65,14 @@ void RegisterMatchingAddOnEntriesFromNsp(const FileSys::NSP & nsp, uint64_t base
     UpdateVersionMap versions;
     CollectUpdateVersions(nsp, versions);
 
-    for (const auto & title : nsp.GetNCAs())
+    for (const FileSys::NSP::NcaCollection::value_type & title : nsp.GetNCAs())
     {
         if (FileSys::GetBaseTitleID(title.first) != base_program_id)
         {
             continue;
         }
 
-        for (const auto & entry : title.second)
+        for (const FileSys::NSP::TitleNcaMap::value_type & entry : title.second)
         {
             if (entry.first.first != LoaderTitleType::Update && entry.first.first != LoaderTitleType::AOC)
             {
@@ -91,7 +88,7 @@ void RegisterMatchingAddOnEntriesFromNsp(const FileSys::NSP & nsp, uint64_t base
             uint32_t version = 0;
             if (entry.first.first == LoaderTitleType::Update)
             {
-                if (const auto it = versions.find(title.first); it != versions.end())
+                if (const UpdateVersionMap::iterator it = versions.find(title.first); it != versions.end())
                 {
                     version = it->second;
                 }
@@ -251,6 +248,8 @@ LoaderResultStatus RomInfo::ReadDisplayVersion(char * buffer, uint32_t * bufferS
     {
         return LoaderResultStatus::ErrorNotInitialized;
     }
+    if (m_loader->GetFileType()==LoaderFileType::NX)
+        return static_cast<Loader::AppLoader_NX*>(m_loader.get())->ReadDisplayVersion(buffer,bufferSize);
     FileSys::NACP nacp;
     const LoaderResultStatus st = m_loader->ReadControlData(nacp);
     if (st != LoaderResultStatus::Success)
@@ -282,6 +281,12 @@ LoaderResultStatus RomInfo::ReadIcon(uint8_t * buffer, uint32_t * bufferSize)
         return m_loader->ReadIcon(buffer, bufferSize);
     }
     return LoaderResultStatus::ErrorNotInitialized;
+}
+
+LoaderResultStatus RomInfo::ReadOriginalIcon(uint8_t * buffer, uint32_t * bufferSize)
+{
+    if (GetFileType() != LoaderFileType::NX) return LoaderResultStatus::ErrorNoIcon;
+    return static_cast<Loader::AppLoader_NX *>(m_loader.get())->ReadOriginalIcon(buffer, bufferSize);
 }
 
 LoaderResultStatus RomInfo::ReadBanner(uint8_t * buffer, uint32_t * bufferSize)
@@ -370,6 +375,10 @@ LoaderResultStatus RomInfo::Load(ISystemModules & modules, GuestProcessLoadParam
 void RomInfo::AddToManualContentProvider(IManualContentProvider & provider)
 {
     const LoaderFileType file_type = GetFileType();
+    if (file_type == LoaderFileType::NX) {
+        static_cast<Loader::AppLoader_NX*>(m_loader.get())->AddToManualContentProvider(provider);
+        return;
+    }
     if (file_type == LoaderFileType::NCA)
     {
         u64 program_id = 0;
@@ -387,9 +396,9 @@ void RomInfo::AddToManualContentProvider(IManualContentProvider & provider)
         UpdateVersionMap versions;
         CollectUpdateVersions(*nsp, versions);
 
-        for (const auto & title : nsp->GetNCAs())
+        for (const FileSys::NSP::NcaCollection::value_type & title : nsp->GetNCAs())
         {
-            for (const auto & entry : title.second)
+            for (const FileSys::NSP::TitleNcaMap::value_type & entry : title.second)
             {
                 FileSys::VirtualFile file = entry.second->BaseFile();
                 if (!file)
@@ -400,7 +409,7 @@ void RomInfo::AddToManualContentProvider(IManualContentProvider & provider)
                 uint32_t version = 0;
                 if (entry.first.first == LoaderTitleType::Update)
                 {
-                    if (const auto it = versions.find(title.first); it != versions.end())
+                    if (const UpdateVersionMap::iterator it = versions.find(title.first); it != versions.end())
                     {
                         version = it->second;
                     }
@@ -415,6 +424,9 @@ void RomInfo::PrepareManualContent()
 {
     IManualContentProvider & provider = m_systemloader.ManualContentProvider();
     AddToManualContentProvider(provider);
+    // An NX snapshot is an exact complete version. External discovery must not
+    // silently replace its executable/data with another installed update.
+    if (GetFileType()==LoaderFileType::NX) return;
 
     uint64_t program_id = 0;
     ReadProgramId(program_id);
@@ -437,7 +449,25 @@ uint32_t RomInfo::GetGamePatches(GamePatchInfo * patches, uint32_t maxCount)
     }
 
     const FileSys::PatchManager pm(program_id, m_systemloader.GetFileSystemController(), m_systemloader.GetContentProvider());
-    const std::vector<FileSys::Patch> list = pm.GetPatches();
+    std::vector<FileSys::Patch> list = pm.GetPatches();
+    if (GetFileType() == LoaderFileType::NX)
+    {
+        // The updates live inside the NX, not in the content provider: list
+        // each one, with the one the game starts with enabled.
+        std::erase_if(list, [](const FileSys::Patch & patch) { return patch.type == FileSys::PatchType::Update; });
+        std::vector<FileSys::Patch> updates;
+        for (const Loader::AppLoader_NX::Update & update : static_cast<Loader::AppLoader_NX *>(m_loader.get())->Updates())
+        {
+            updates.push_back({.enabled = update.used,
+                               .name = "Update",
+                               .version = update.display,
+                               .type = FileSys::PatchType::Update,
+                               .program_id = program_id,
+                               .title_id = FileSys::GetUpdateTitleID(program_id),
+                               .numeric_version = update.version});
+        }
+        list.insert(list.begin(), updates.begin(), updates.end());
+    }
     if (patches == nullptr || maxCount == 0)
     {
         return (uint32_t)list.size();

@@ -66,7 +66,11 @@ Build **Release|x64** first; the loader tests link against its object files.
 
 ```powershell
 tests\run-loader-tests.ps1 -Rom "path\to\game.xci"
+# Upstream's synthetic sparse/decrypted-container and update-selection tests:
+tests\run-loader-tests.ps1 -Sparse
 tests\run-loader-tests.ps1 -Runtime -Rom "path\to\game.xci"
+# Observe longer runs and verify that frames continue to be submitted:
+tests\run-loader-tests.ps1 -Runtime -Seconds 180 -Rom "path\to\game.xci"
 ```
 
 The runtime smoke test uses an isolated user directory and forcibly terminates

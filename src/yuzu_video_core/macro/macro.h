@@ -4,6 +4,7 @@
 #pragma once
 
 #include <memory>
+#include <span>
 #include <unordered_map>
 #include <vector>
 #include "yuzu_common/bit_field.h"
@@ -114,6 +115,48 @@ public:
      * @param method     The method to execute
      */
     virtual void Execute(const std::vector<u32>& parameters, u32 method) = 0;
+
+    /// HLE macros only. Applies to the decode side registers the register writes that Execute
+    /// leaves on the execute side registers.
+    virtual void FrontEffects([[maybe_unused]] const std::vector<u32>& parameters,
+                              [[maybe_unused]] bool params_dirty) {}
+
+    /// HLE macros only. True when FrontEffects needs the parameters refreshed from memory
+    /// when they may have been written by the GPU.
+    virtual bool FrontEffectsUseParameters() const {
+        return true;
+    }
+
+    /// HLE macros only. Registers whose value after Execute depends on the path Execute takes at
+    /// run time. Decode waits for Execute and copies these actual results before continuing.
+    virtual std::span<const u32> FrontEffectRegisters() const {
+        return {};
+    }
+
+    /// HLE macros only. True when, for these final parameters, Execute never changes the
+    /// FrontEffectRegisters on this backend. Otherwise decode marks them stale and reads them
+    /// back from the execute side when it needs them.
+    virtual bool FrontKeepsEffectRegisters([[maybe_unused]] const std::vector<u32>& parameters) const {
+        return false;
+    }
+
+    /// HLE macros only. Decode side: when Execute only writes plain registers, queues them as
+    /// register writes instead of a macro call and returns true. The parameters are final.
+    /// Returning false must leave nothing queued, so decide before the first write.
+    virtual bool LowerToWrites([[maybe_unused]] const std::vector<u32>& parameters) {
+        return false;
+    }
+
+    /// HLE macros only. False when Execute writes only Maxwell3D::GEN_NONE registers.
+    virtual bool ChangesDrawState() const {
+        return true;
+    }
+
+    /// Passes every write Execute makes to Maxwell3D::FrontMemoryWrite, false when it can't name them
+    virtual bool FrontMemoryWrites([[maybe_unused]] const std::vector<u32>& parameters,
+                                   [[maybe_unused]] bool params_final) {
+        return false;
+    }
 };
 
 class MacroEngine {

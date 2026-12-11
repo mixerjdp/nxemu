@@ -148,7 +148,7 @@ int main(int argc,char** argv) try {
     // A torn header or another ABI never blocks later appends.
     std::filesystem::resize_file(bad,5);require(CacheStore::Read(bad,20).empty());
     CacheStore::Append(bad,20,first);require(CacheStore::Read(bad,20).size()==1);
-    bool rejected=false;try{CacheStore::Read(bad,21);}catch(const std::exception&){rejected=true;}require(rejected);
+    bool rejected=false;try{CacheStore::Read(bad,21);}catch(const CacheStore::OutdatedStore&){rejected=true;}require(rejected);
     CacheStore::Append(bad,21,first);require(CacheStore::Read(bad,21).size()==1);
     auto moved=bad;moved+=".old";require(CacheStore::Read(moved,20).size()==1);std::filesystem::remove(moved);
     {
@@ -377,6 +377,18 @@ int main(int argc,char** argv) try {
         std::filesystem::remove(index_of(context_a));
         std::filesystem::remove(index_of(context_b));
         std::filesystem::remove(held);
+    }
+    {
+        // AliasRecord reuses verified environments under a new key and associates with context.
+        const std::string alias_key = "aliased-graphics-key";
+        require(!CacheStore::AliasRecord(path, 20, std::string(32, '\xee'), alias_key, context_b));
+        require(CacheStore::AliasRecord(path, 20, first_id, alias_key, context_b));
+        require(CacheStore::AliasRecord(path, 20, first_id, alias_key, context_b)); // deduplicated
+        const auto after_alias = CacheStore::Read(path, 20);
+        require(after_alias.size() == 3);
+        require(after_alias[2].key == alias_key && after_alias[2].environments == first.environments);
+        const auto ctx_b_ids = CacheStore::ReadContext(path, context_b);
+        require(ctx_b_ids.contains(after_alias[2].id));
     }
     std::filesystem::remove(dense);
     std::filesystem::remove(context_path);

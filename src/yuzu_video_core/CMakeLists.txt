@@ -44,6 +44,9 @@ if(NXEMU_BUILD_FSR_TESTS)
     endif()
 endif()
 
+option(NXEMU_ENABLE_ANDROID_MEDIACODEC
+       "Use Android MediaCodec for H.264/VP9 NVDEC GPU decoding" ${ANDROID})
+
 add_library(video_core STATIC
     command_header.h
     pipeline_cache_store.cpp
@@ -78,7 +81,13 @@ add_library(video_core STATIC
     shader_profile_export.h
     shader_profile_discovery.cpp
     shader_profile_discovery.h
+    shader_profile_harvest.cpp
+    shader_profile_harvest.h
+    shader_profile_nx.cpp
+    shader_profile_nx.h
     shader_profile_compact.cpp
+    shader_profile_guest_state.cpp
+    shader_profile_guest_state.h
     shader_profile_compact.h
     shader_profile_codec.cpp
     shader_profile_codec.h
@@ -184,19 +193,23 @@ add_library(video_core STATIC
     invalidation_accumulator.h
     memory_manager.cpp
     memory_manager.h
+    pointer_windows.cpp
+    pointer_windows.h
     precompiled_headers.h
+    default_presentation_profile.cpp
+    default_presentation_profile.h
     present.h
     present_sharpening.h
     area_sampling.h
     pte_kind.h
     query_cache/bank_base.h
+    query_cache/pending_results.h
     query_cache/query_bank_operations.h
     query_cache/query_base.h
     query_cache/query_cache_base.h
     query_cache/query_cache.h
     query_cache/query_stream.h
     query_cache/types.h
-    query_cache.h
     rasterizer_interface.h
     renderer_base.cpp
     renderer_base.h
@@ -204,60 +217,6 @@ add_library(video_core STATIC
     renderer_null/null_rasterizer.h
     renderer_null/renderer_null.cpp
     renderer_null/renderer_null.h
-    renderer_opengl/present/filters.cpp
-    renderer_opengl/present/filters.h
-    renderer_opengl/present/fsr.cpp
-    renderer_opengl/present/fsr.h
-    renderer_opengl/present/fxaa.cpp
-    renderer_opengl/present/fxaa.h
-    renderer_opengl/present/layer.cpp
-    renderer_opengl/present/layer.h
-    renderer_opengl/present/present_uniforms.h
-    renderer_opengl/present/smaa.cpp
-    renderer_opengl/present/smaa.h
-    renderer_opengl/present/util.h
-    renderer_opengl/present/window_adapt_pass.cpp
-    renderer_opengl/present/window_adapt_pass.h
-    renderer_opengl/blit_image.cpp
-    renderer_opengl/blit_image.h
-    renderer_opengl/gl_blit_screen.cpp
-    renderer_opengl/gl_blit_screen.h
-    renderer_opengl/gl_buffer_cache_base.cpp
-    renderer_opengl/gl_buffer_cache.cpp
-    renderer_opengl/gl_buffer_cache.h
-    renderer_opengl/gl_compute_pipeline.cpp
-    renderer_opengl/gl_compute_pipeline.h
-    renderer_opengl/gl_device.cpp
-    renderer_opengl/gl_device.h
-    renderer_opengl/gl_fence_manager.cpp
-    renderer_opengl/gl_fence_manager.h
-    renderer_opengl/gl_graphics_pipeline.cpp
-    renderer_opengl/gl_graphics_pipeline.h
-    renderer_opengl/gl_rasterizer.cpp
-    renderer_opengl/gl_rasterizer.h
-    renderer_opengl/gl_resource_manager.cpp
-    renderer_opengl/gl_resource_manager.h
-    renderer_opengl/gl_shader_cache.cpp
-    renderer_opengl/gl_shader_cache.h
-    renderer_opengl/gl_shader_manager.cpp
-    renderer_opengl/gl_shader_manager.h
-    renderer_opengl/gl_shader_context.h
-    renderer_opengl/gl_shader_util.cpp
-    renderer_opengl/gl_shader_util.h
-    renderer_opengl/gl_state_tracker.cpp
-    renderer_opengl/gl_state_tracker.h
-    renderer_opengl/gl_staging_buffer_pool.cpp
-    renderer_opengl/gl_staging_buffer_pool.h
-    renderer_opengl/gl_texture_cache.cpp
-    renderer_opengl/gl_texture_cache.h
-    renderer_opengl/gl_texture_cache_base.cpp
-    renderer_opengl/gl_query_cache.cpp
-    renderer_opengl/gl_query_cache.h
-    renderer_opengl/maxwell_to_gl.h
-    renderer_opengl/renderer_opengl.cpp
-    renderer_opengl/renderer_opengl.h
-    renderer_opengl/util_shaders.cpp
-    renderer_opengl/util_shaders.h
     renderer_vulkan/present/anti_alias_pass.h
     renderer_vulkan/present/filters.cpp
     renderer_vulkan/present/filters.h
@@ -303,6 +262,7 @@ add_library(video_core STATIC
     renderer_vulkan/vk_command_pool.h
     renderer_vulkan/vk_compute_pass.cpp
     renderer_vulkan/vk_compute_pass.h
+    renderer_vulkan/vk_depth_stencil_download.h
     renderer_vulkan/vk_compute_pipeline.cpp
     renderer_vulkan/vk_compute_pipeline.h
     renderer_vulkan/vk_descriptor_pool.cpp
@@ -311,6 +271,8 @@ add_library(video_core STATIC
     renderer_vulkan/vk_display.h
     renderer_vulkan/vk_fence_manager.cpp
     renderer_vulkan/vk_fence_manager.h
+    renderer_vulkan/vk_gpu_timer.cpp
+    renderer_vulkan/vk_gpu_timer.h
     renderer_vulkan/vk_graphics_pipeline.cpp
     renderer_vulkan/vk_graphics_pipeline.h
     renderer_vulkan/vk_master_semaphore.cpp
@@ -321,6 +283,7 @@ add_library(video_core STATIC
     renderer_vulkan/vk_present_manager.h
     renderer_vulkan/vk_query_cache.cpp
     renderer_vulkan/vk_query_cache.h
+    renderer_vulkan/vk_query_copy.h
     renderer_vulkan/vk_rasterizer.cpp
     renderer_vulkan/vk_rasterizer.h
     renderer_vulkan/vk_render_pass_cache.cpp
@@ -359,6 +322,8 @@ add_library(video_core STATIC
     texture_cache/accelerated_swizzle.h
     texture_cache/decode_bc.cpp
     texture_cache/decode_bc.h
+    texture_cache/expand_format.cpp
+    texture_cache/expand_format.h
     texture_cache/descriptor_table.h
     texture_cache/formatter.cpp
     texture_cache/formatter.h
@@ -423,11 +388,15 @@ target_include_directories(video_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(video_core PRIVATE ${CMAKE_SOURCE_DIR}/src/nxemu-video)
 if(ANDROID AND NXEMU_ENABLE_ANDROID_ADPF)
     target_compile_definitions(video_core PRIVATE NXEMU_ENABLE_ANDROID_ADPF=1)
+    option(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF "Enable GPU thread performance hints on Android" ON)
+    if(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
+        target_compile_definitions(video_core PRIVATE NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF=1)
+    endif()
 endif()
 target_link_libraries(video_core PUBLIC common nxemu_core yuzu_common)
 target_link_libraries(video_core PRIVATE zstd::zstd)
 target_link_libraries(video_core PRIVATE ${CMAKE_DL_LIBS})
-target_link_libraries(video_core PUBLIC glad shader_recompiler stb::headers bc_decoder stb_dxt)
+target_link_libraries(video_core PUBLIC shader_recompiler stb::headers bc_decoder stb_dxt)
 
 if (YUZU_USE_BUNDLED_FFMPEG AND NOT (WIN32 OR ANDROID OR APPLE))
     add_dependencies(video_core ffmpeg-build)
@@ -538,15 +507,20 @@ if(ANDROID AND NOT FFmpeg_LIBRARIES)
 endif()
 
 # SYSTEM: the FFmpeg headers do not pass the conversion checks below.
-target_include_directories(video_core SYSTEM PRIVATE ${FFmpeg_INCLUDE_DIR})
-target_link_libraries(video_core PRIVATE ${FFmpeg_LIBRARIES})
+add_library(nxemu_ffmpeg INTERFACE)
+target_include_directories(nxemu_ffmpeg SYSTEM INTERFACE ${FFmpeg_INCLUDE_DIR})
+target_link_libraries(nxemu_ffmpeg INTERFACE ${FFmpeg_LIBRARIES})
+target_link_libraries(video_core PRIVATE nxemu_ffmpeg)
+if(ANDROID AND NXEMU_ENABLE_ANDROID_MEDIACODEC)
+    target_compile_definitions(video_core PRIVATE NXEMU_ENABLE_ANDROID_MEDIACODEC=1)
+endif()
 if(APPLE)
     foreach(framework CoreFoundation CoreMedia CoreVideo VideoToolbox)
         find_library(NXEMU_${framework}_FRAMEWORK ${framework} REQUIRED)
-        target_link_libraries(video_core PRIVATE ${NXEMU_${framework}_FRAMEWORK})
+        target_link_libraries(nxemu_ffmpeg INTERFACE ${NXEMU_${framework}_FRAMEWORK})
     endforeach()
 endif()
-target_link_options(video_core PRIVATE ${FFmpeg_LDFLAGS})
+target_link_options(nxemu_ffmpeg INTERFACE ${FFmpeg_LDFLAGS})
 
 add_dependencies(video_core host_shaders)
 target_include_directories(video_core PRIVATE ${HOST_SHADERS_INCLUDE})
@@ -561,6 +535,71 @@ if (ENABLE_NSIGHT_AFTERMATH)
     endif()
     target_compile_definitions(video_core PRIVATE HAS_NSIGHT_AFTERMATH)
     target_include_directories(video_core PRIVATE "$ENV{NSIGHT_AFTERMATH_SDK}/include")
+endif()
+
+if (APPLE)
+    target_sources(video_core PRIVATE
+        metal_common/metal_device.cpp
+        metal_common/metal_device.h
+        metal_common/metal_impl.cpp
+        metal_common/metal_memory_allocator.cpp
+        metal_common/metal_memory_allocator.h
+        metal_common/metal_wrapper.h
+        renderer_metal/fixed_pipeline_state.cpp
+        renderer_metal/fixed_pipeline_state.h
+        renderer_metal/maxwell_to_mtl.cpp
+        renderer_metal/maxwell_to_mtl.h
+        renderer_metal/mtl_argument_buffer.cpp
+        renderer_metal/mtl_argument_buffer.h
+        renderer_metal/mtl_blit_image.cpp
+        renderer_metal/mtl_blit_image.h
+        renderer_metal/mtl_blit_screen.cpp
+        renderer_metal/mtl_blit_screen.h
+        renderer_metal/mtl_buffer_cache.cpp
+        renderer_metal/mtl_buffer_cache.h
+        renderer_metal/mtl_buffer_cache_base.cpp
+        renderer_metal/mtl_compute_pipeline.cpp
+        renderer_metal/mtl_compute_pipeline.h
+        renderer_metal/mtl_display_bridge.cpp
+        renderer_metal/mtl_display_bridge.h
+        renderer_metal/mtl_encoder.h
+        renderer_metal/mtl_fence_manager.cpp
+        renderer_metal/mtl_fence_manager.h
+        renderer_metal/mtl_graphics_pipeline.cpp
+        renderer_metal/mtl_graphics_pipeline.h
+        renderer_metal/mtl_index_pass.cpp
+        renderer_metal/mtl_index_pass.h
+        renderer_metal/mtl_master_semaphore.cpp
+        renderer_metal/mtl_master_semaphore.h
+        renderer_metal/mtl_pipeline_cache.cpp
+        renderer_metal/mtl_pipeline_cache.h
+        renderer_metal/mtl_rasterizer.cpp
+        renderer_metal/mtl_rasterizer.h
+        renderer_metal/mtl_render_pass_state.cpp
+        renderer_metal/mtl_render_pass_state.h
+        renderer_metal/mtl_scheduler.cpp
+        renderer_metal/mtl_scheduler.h
+        renderer_metal/mtl_shader_util.cpp
+        renderer_metal/mtl_shader_util.h
+        renderer_metal/mtl_staging_buffer_pool.cpp
+        renderer_metal/mtl_staging_buffer_pool.h
+        renderer_metal/mtl_texture_cache.cpp
+        renderer_metal/mtl_texture_cache.h
+        renderer_metal/mtl_texture_cache_base.cpp
+        renderer_metal/mtl_transform_feedback.cpp
+        renderer_metal/mtl_transform_feedback.h
+        renderer_metal/renderer_metal.cpp
+        renderer_metal/renderer_metal.h
+    )
+    target_compile_definitions(video_core PUBLIC HAS_METAL)
+    target_link_libraries(video_core PUBLIC Apple::MetalCpp)
+    target_link_libraries(video_core PRIVATE spirv-cross-core spirv-cross-glsl spirv-cross-msl)
+    foreach(framework Metal QuartzCore Foundation CoreGraphics)
+        find_library(NXEMU_${framework}_FRAMEWORK ${framework} REQUIRED)
+        target_link_libraries(video_core PRIVATE ${NXEMU_${framework}_FRAMEWORK})
+    endforeach()
+    # metal-cpp calls into the Objective-C runtime directly
+    set_source_files_properties(metal_common/metal_impl.cpp PROPERTIES COMPILE_OPTIONS "-fno-objc-arc")
 endif()
 
 if (MSVC)

@@ -5,10 +5,6 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(VERSION_HEADER_IN "${CMAKE_SOURCE_DIR}/src/nxemu-cpu/version.h.in")
-set(VERSION_HEADER_OUT "${CMAKE_BINARY_DIR}/generated/nxemu-cpu/version.h")
-include(generate_version_header)
-
 # Compiler flags
 set(DYNARMIC_CXX_FLAGS
    -Wall
@@ -44,6 +40,7 @@ add_library(nxemu-cpu SHARED
     cpu_enum_strings.cpp
     cpu_enum_strings.h
     cpu_manager.cpp
+    jit_fuzz.cpp
     cpu_manager.h
     cpu_settings.cpp
     cpu_settings.h
@@ -364,6 +361,7 @@ if(ARCHITECTURE_x86_64)
         dynarmic/backend/x64/emit_x64_floating_point.cpp
         dynarmic/backend/x64/emit_x64_memory.cpp.inc
         dynarmic/backend/x64/emit_x64_memory.h
+        dynarmic/backend/x64/fastmem_patch_table.h
         dynarmic/backend/x64/emit_x64_packed.cpp
         dynarmic/backend/x64/emit_x64_saturation.cpp
         dynarmic/backend/x64/emit_x64_sha.cpp

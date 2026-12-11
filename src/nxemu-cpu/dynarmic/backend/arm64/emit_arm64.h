@@ -98,12 +98,17 @@ struct BlockRelocation {
     BlockRelocationType type;
 };
 
+struct FastmemPatchEntry {
+    std::ptrdiff_t offset;
+    FastmemPatchInfo info;
+};
+
 struct EmittedBlockInfo {
     CodePtr entry_point;
     size_t size;
     std::vector<Relocation> relocations;
     tsl::robin_map<IR::LocationDescriptor, std::vector<BlockRelocation>> block_relocations;
-    tsl::robin_map<std::ptrdiff_t, FastmemPatchInfo> fastmem_patch_info;
+    std::vector<FastmemPatchEntry> fastmem_patch_info;
 };
 
 struct EmitConfig {
@@ -161,9 +166,12 @@ struct EmitConfig {
 
     // Debugging
     bool very_verbose_debugging_output;
+    u32 test_variant;
 };
 
-EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const EmitConfig& emit_conf, FastmemManager& fastmem_manager);
+struct CodeBufferExhausted {};
+
+EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const EmitConfig& emit_conf, FastmemManager& fastmem_manager, size_t max_size);
 
 template<IR::Opcode op>
 void EmitIR(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst);

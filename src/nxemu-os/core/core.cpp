@@ -14,12 +14,14 @@
 #include "core/cpu_manager.h"
 #include "core/debugger/debugger.h"
 #include "core/gpu_dirty_memory_manager.h"
+#include "core/hle/kernel/hle_zstd.h"
 #include "core/hle/kernel/k_memory_manager.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_resource_limit.h"
 #include "core/hle/kernel/k_scheduler.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/physical_core.h"
+#include "core/memory/cheat_engine.h"
 #include "core/hle/service/am/applet_manager.h"
 #include "core/hle/service/am/frontend/applets.h"
 #include "core/hle/service/apm/apm_controller.h"
@@ -32,8 +34,7 @@
 #include "core/internal_network/network.h"
 #include "core/perf_stats.h"
 #include "core/reporter.h"
-#include "yuzu_hid_core/hid_core.h"
-#include "yuzu_input_common/main.h"
+#include "hid_core/hid_core.h"
 #include "network/network.h"
 #include <nxemu-module-spec/system_loader.h>
 #include <nxemu-cpu/cpu_settings_identifiers.h>
@@ -50,13 +51,12 @@ namespace Core {
 struct System::Impl {
     explicit Impl(System & system_, ISystemModules & modules_) : 
         kernel{system_},
-        hid_core{},
+        hid_core{modules_.Input()},
         cpu_manager{system_},
         room_network{},
         applet_manager{system_},
         frontend_applets{system_},
         modules(modules_),
-        input_subsystem{std::make_shared<InputCommon::InputSubsystem>()},
         reporter{system_}
     {
         device_memory = std::make_unique<Core::DeviceMemory>();
@@ -64,11 +64,7 @@ struct System::Impl {
 
     ~Impl()
     {
-        hid_core.UnloadInputDevices();
-        if (input_initialized)
-        {
-            input_subsystem->Shutdown();
-        }
+        cheat_engine.reset();
     }
 
     void Initialize(System& system)
@@ -77,12 +73,6 @@ struct System::Impl {
 
         // These objects outlive individual games and runtime setting changes.
         frontend_applets.SetDefaultAppletsIfMissing();
-    }
-
-    void InitializeInput()
-    {
-        input_subsystem->Initialize();
-        input_initialized = true;
     }
 
     void ConfigureRuntime(System& system)
@@ -201,6 +191,7 @@ struct System::Impl {
         ReconfigureIfNecessary(system);
 
         kernel.Initialize();
+        Kernel::HleZstd::Reset();
         cpu_manager.Initialize();
         arp_manager.ResetAll();
         audio_core = std::make_unique<AudioCore::AudioCore>(system);
@@ -233,6 +224,11 @@ struct System::Impl {
         exit_requested = false;
 
         stop_event.request_stop();
+        {
+            std::scoped_lock lock{cheat_mutex};
+            cheats_started = false;
+            cheat_engine.reset();
+        }
         core_timing.SyncPause(false);
         Network::CancelPendingSocketOperations();
         kernel.SuspendEmulation(true);
@@ -246,6 +242,7 @@ struct System::Impl {
         // The cores stop at their next reschedule: wait for them before destroying what the
         // code they still run uses, such as a service still starting.
         cpu_manager.Shutdown();
+        Kernel::HleZstd::Reset();
         applet_manager.Reset();
         {
             std::scoped_lock lk{general_channel_mutex};
@@ -293,8 +290,6 @@ struct System::Impl {
     std::unique_ptr<AudioCore::AudioCore> audio_core;
     Core::HID::HIDCore hid_core;
     Network::RoomNetwork room_network;
-    std::shared_ptr<InputCommon::InputSubsystem> input_subsystem;
-    bool input_initialized{};
 
     CpuManager cpu_manager;
     std::atomic_bool is_powered_on{};
@@ -330,6 +325,9 @@ struct System::Impl {
     std::unique_ptr<Core::PerfStats> perf_stats;
     Core::SpeedLimiter speed_limiter;
     Core::FrameStep frame_step;
+    std::mutex cheat_mutex;
+    bool cheats_started{};
+    std::unique_ptr<Memory::CheatEngine> cheat_engine;
 
     bool is_multicore{};
     bool cpu_hle_requested{};
@@ -386,11 +384,6 @@ void System::InitializeKernel(uint64_t titleID, bool is_64_bit)
 
 void System::Initialize() {
     impl->Initialize(*this);
-}
-
-void System::InitializeInput()
-{
-    impl->InitializeInput();
 }
 
 void System::Run()
@@ -465,13 +458,19 @@ std::span<GPUDirtyMemoryManager> System::GetGPUDirtyMemoryManager()
 
 void System::GatherGPUDirtyMemory(ICacheInvalidator * invalidator, bool rearm_native_reads)
 {
-    if (Kernel::KProcess * process = impl->kernel.ApplicationProcess())
+    Kernel::KProcess * process = impl->kernel.ApplicationProcess();
+    if (process != nullptr)
     {
-        process->GetCoreMemory().FlushNceWrites(rearm_native_reads);
+        process->GetCoreMemory().FlushNceWrites(rearm_native_reads, /*defer_release=*/true);
+        process->GetCoreMemory().HarvestCpuWrites();
     }
     for (auto & manager : impl->gpu_dirty_memory_managers)
     {
         manager.Gather(invalidator);
+    }
+    if (process != nullptr)
+    {
+        process->GetCoreMemory().CompleteNceWriteFlush();
     }
 }
 
@@ -622,11 +621,6 @@ Core::FrameStep & System::FrameStep()
     return impl->frame_step;
 }
 
-std::shared_ptr<InputCommon::InputSubsystem> & System::InputSubsystem() const
-{
-    return impl->input_subsystem;
-}
-
 u64 System::GetApplicationProcessProgramID() const {
     return impl->kernel.ApplicationProcess()->GetProgramId();
 }
@@ -713,6 +707,56 @@ void System::SetExitRequested(bool requested)
 bool System::GetExitRequested() const
 {
     return impl->exit_requested;
+}
+
+bool System::RegisterCheatList(u64 process_id, std::vector<Memory::CheatEntry> list,
+                               const std::array<u8, 0x20> & build_id, u64 main_address, u64 main_size)
+{
+    std::scoped_lock lock{impl->cheat_mutex};
+    if (IsShuttingDown() || ApplicationProcess() == nullptr ||
+        ApplicationProcess()->GetProcessId() != process_id)
+    {
+        return false;
+    }
+    if (impl->cheat_engine)
+    {
+        impl->cheat_engine->Reload(std::move(list));
+    }
+    else if (!list.empty())
+    {
+        impl->cheat_engine = std::make_unique<Memory::CheatEngine>(*this, std::move(list), build_id,
+                                                                   main_address, main_size);
+        if (impl->cheats_started)
+        {
+            impl->cheat_engine->Initialize();
+        }
+    }
+    return true;
+}
+
+void System::StartCheats()
+{
+    std::scoped_lock lock{impl->cheat_mutex};
+    impl->cheats_started = true;
+    if (impl->cheat_engine)
+    {
+        impl->cheat_engine->Initialize();
+    }
+}
+
+void System::VisitCheats(CheatEntryVisitor visitor, void * context)
+{
+    std::scoped_lock lock{impl->cheat_mutex};
+    if (impl->cheat_engine && !IsShuttingDown())
+    {
+        impl->cheat_engine->VisitCheats(visitor, context);
+    }
+}
+
+bool System::SetCheatEnabled(u32 id, bool enabled)
+{
+    std::scoped_lock lock{impl->cheat_mutex};
+    return impl->cheat_engine && !IsShuttingDown() && impl->cheat_engine->SetCheatEnabled(id, enabled);
 }
 
 void System::SetApplicationProcessBuildID(const CurrentBuildProcessID & id)

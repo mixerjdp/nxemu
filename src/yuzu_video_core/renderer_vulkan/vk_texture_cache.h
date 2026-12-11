@@ -81,9 +81,21 @@ public:
 
     void CopyImageMSAA(Image& dst, Image& src, std::span<const VideoCommon::ImageCopy> copies);
 
+    /// Copies a 1x depth image into an MSAA depth image of the same guest memory. Each sample
+    /// takes the 1x pixel at its place in the sample grid. Returns false when it can't.
+    bool CopyDepthToMSAAAlias(Image& dst, Image& src);
+
     bool ShouldReinterpret(Image& dst, Image& src);
 
     void ReinterpretImage(Image& dst, Image& src, std::span<const VideoCommon::ImageCopy> copies);
+
+    /// True when alias copies of freshly cleared images must go through a buffer (NVIDIA)
+    bool NeedsAliasCopyThroughBuffer() const noexcept;
+
+    /// Copies through a scratch buffer instead of an image-to-image copy.
+    /// Returns false when the images can't take this path.
+    bool CopyImageThroughBuffer(Image& dst, Image& src,
+                                std::span<const VideoCommon::ImageCopy> copies);
 
     void ConvertImage(Framebuffer* dst, ImageView& dst_view, ImageView& src_view);
 
@@ -141,6 +153,7 @@ public:
     RenderPassCache& render_pass_cache;
     std::optional<ASTCDecoderPass> astc_decoder_pass;
     std::optional<BlockLinearUnswizzle2DBufferPass> bl2d_buffer_unswizzle_pass;
+    std::optional<DepthStencilPackPass> depth_stencil_pack_pass;
     std::unique_ptr<MSAACopyPass> msaa_copy_pass;
     const Settings::ResolutionScalingInfo& resolution;
     std::array<std::vector<VkFormat>, VideoCore::Surface::MaxPixelFormat> view_formats;
@@ -156,7 +169,7 @@ public:
         VkImageUsageFlags usage{};
         VkImageCreateFlags flags{};
 
-        auto operator<=>(const MsaaScratchKey&) const = default;
+        std::strong_ordering operator<=>(const MsaaScratchKey&) const = default;
     };
 
     struct MsaaScratchImage {
@@ -181,6 +194,9 @@ public:
 
     static constexpr size_t indexing_slots = 8 * sizeof(size_t);
     std::array<vk::Buffer, indexing_slots> buffers{};
+    std::array<u64, indexing_slots> buffer_ticks{};
+    std::array<u64, indexing_slots> buffer_frames{};
+    u64 frame_counter{};
 };
 
 class Image : public VideoCommon::ImageBase {
@@ -216,6 +232,9 @@ public:
     void DownloadMemory(const StagingBufferRef& map,
                         std::span<const VideoCommon::BufferImageCopy> copies);
 
+    /// Whether downloads read depth and stencil apart and pack them into the guest's D24S8 texels.
+    [[nodiscard]] bool CanPackDepthStencil() const;
+
     [[nodiscard]] VkImage Handle() const noexcept {
         return current_image;
     }
@@ -233,12 +252,24 @@ public:
 
     bool IsRescaled() const noexcept;
 
+    [[nodiscard]] s32 CurrentLevels() const;
+
     bool ScaleUp(bool ignore = false);
 
     bool ScaleDown(bool ignore = false);
 
 private:
+    [[nodiscard]] VkFormat PackedDepthStencilHostFormat() const;
+
+    struct ScaleHelperTarget {
+        std::unique_ptr<ImageView> view;
+        std::unique_ptr<Framebuffer> framebuffer;
+    };
+
     bool BlitScaleHelper(bool scale_up);
+
+    ScaleHelperTarget& HelperTarget(std::vector<ScaleHelperTarget>& targets, VkImage image,
+                                    s32 layer, s32 level);
 
     bool NeedsScaleHelper() const;
 
@@ -252,16 +283,15 @@ private:
     vk::Image scaled_image{};
     VkImage current_image{};
 
-    std::unique_ptr<Framebuffer> scale_framebuffer;
-    std::unique_ptr<ImageView> scale_view;
-
-    std::unique_ptr<Framebuffer> normal_framebuffer;
-    std::unique_ptr<ImageView> normal_view;
+    std::vector<ScaleHelperTarget> original_helper_targets;
+    std::vector<ScaleHelperTarget> scaled_helper_targets;
 };
 
 class ImageView : public VideoCommon::ImageViewBase {
 public:
     explicit ImageView(TextureCacheRuntime&, const VideoCommon::ImageViewInfo&, ImageId, Image&);
+    explicit ImageView(TextureCacheRuntime&, const VideoCommon::ImageViewInfo&, ImageId, Image&,
+                       VkImage handle);
     explicit ImageView(TextureCacheRuntime&, const VideoCommon::ImageViewInfo&, ImageId, Image&,
                        const SlotVector<Image>&);
     explicit ImageView(TextureCacheRuntime&, const VideoCommon::ImageInfo&,
@@ -329,6 +359,7 @@ private:
     const Device* device = nullptr;
     const SlotVector<Image>* slot_images = nullptr;
     bool identity_swizzle = false;
+    PixelFormat typeless_storage_format{};
 
     // Declared before the views so Vulkan destroys views before their backing images.
     // One allocation per image dimension: 1D, 2D (including cube/array) and 3D.
@@ -490,8 +521,6 @@ private:
 
 struct TextureCacheParams {
     static constexpr bool ENABLE_VALIDATION = true;
-    static constexpr bool FRAMEBUFFER_BLITS = false;
-    static constexpr bool HAS_EMULATED_COPIES = false;
     static constexpr bool HAS_DEVICE_MEMORY_INFO = true;
     static constexpr bool IMPLEMENTS_ASYNC_DOWNLOADS = true;
 

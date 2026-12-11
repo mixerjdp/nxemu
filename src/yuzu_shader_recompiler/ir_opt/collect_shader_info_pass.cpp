@@ -20,7 +20,7 @@ void AddConstantBufferDescriptor(Info& info, u32 index, u32 count) {
     }
     info.constant_buffer_mask |= 1U << index;
 
-    auto& cbufs{info.constant_buffer_descriptors};
+    boost::container::static_vector<ConstantBufferDescriptor, Info::MAX_CBUFS>& cbufs{info.constant_buffer_descriptors};
     cbufs.insert(std::ranges::lower_bound(cbufs, index, {}, &ConstantBufferDescriptor::index),
                  ConstantBufferDescriptor{
                      .index = index,
@@ -353,6 +353,7 @@ void VisitUsages(Info& info, IR::Inst& inst) {
     case IR::Opcode::GlobalAtomicOr64:
     case IR::Opcode::GlobalAtomicXor64:
     case IR::Opcode::GlobalAtomicExchange64:
+    case IR::Opcode::GlobalAtomicCompareExchange64:
     case IR::Opcode::StorageAtomicIAdd64:
     case IR::Opcode::StorageAtomicSMin64:
     case IR::Opcode::StorageAtomicUMin64:
@@ -362,6 +363,7 @@ void VisitUsages(Info& info, IR::Inst& inst) {
     case IR::Opcode::StorageAtomicOr64:
     case IR::Opcode::StorageAtomicXor64:
     case IR::Opcode::StorageAtomicExchange64:
+    case IR::Opcode::StorageAtomicCompareExchange64:
         info.uses_int64 = true;
         break;
     default:
@@ -386,6 +388,7 @@ void VisitUsages(Info& info, IR::Inst& inst) {
     case IR::Opcode::GlobalAtomicOr32:
     case IR::Opcode::GlobalAtomicXor32:
     case IR::Opcode::GlobalAtomicExchange32:
+    case IR::Opcode::GlobalAtomicCompareExchange32:
     case IR::Opcode::GlobalAtomicIAdd64:
     case IR::Opcode::GlobalAtomicSMin64:
     case IR::Opcode::GlobalAtomicUMin64:
@@ -395,6 +398,7 @@ void VisitUsages(Info& info, IR::Inst& inst) {
     case IR::Opcode::GlobalAtomicOr64:
     case IR::Opcode::GlobalAtomicXor64:
     case IR::Opcode::GlobalAtomicExchange64:
+    case IR::Opcode::GlobalAtomicCompareExchange64:
     case IR::Opcode::GlobalAtomicIAdd32x2:
     case IR::Opcode::GlobalAtomicSMin32x2:
     case IR::Opcode::GlobalAtomicUMin32x2:
@@ -404,6 +408,7 @@ void VisitUsages(Info& info, IR::Inst& inst) {
     case IR::Opcode::GlobalAtomicOr32x2:
     case IR::Opcode::GlobalAtomicXor32x2:
     case IR::Opcode::GlobalAtomicExchange32x2:
+    case IR::Opcode::GlobalAtomicCompareExchange32x2:
     case IR::Opcode::GlobalAtomicAddF32:
     case IR::Opcode::GlobalAtomicAddF16x2:
     case IR::Opcode::GlobalAtomicAddF32x2:
@@ -532,6 +537,7 @@ void VisitUsages(Info& info, IR::Inst& inst) {
     case IR::Opcode::BindlessImageFetch:
     case IR::Opcode::BindlessImageQueryDimensions:
     case IR::Opcode::BindlessImageQueryLod:
+    case IR::Opcode::BindlessImageQuerySamples:
     case IR::Opcode::BindlessImageGradient:
     case IR::Opcode::BoundImageSampleImplicitLod:
     case IR::Opcode::BoundImageSampleExplicitLod:
@@ -542,11 +548,13 @@ void VisitUsages(Info& info, IR::Inst& inst) {
     case IR::Opcode::BoundImageFetch:
     case IR::Opcode::BoundImageQueryDimensions:
     case IR::Opcode::BoundImageQueryLod:
+    case IR::Opcode::BoundImageQuerySamples:
     case IR::Opcode::BoundImageGradient:
     case IR::Opcode::ImageGather:
     case IR::Opcode::ImageGatherDref:
     case IR::Opcode::ImageFetch:
     case IR::Opcode::ImageQueryDimensions:
+    case IR::Opcode::ImageQuerySamples:
     case IR::Opcode::ImageGradient: {
         const TextureType type{inst.Flags<IR::TextureInstInfo>().type};
         info.uses_sampled_1d |= type == TextureType::Color1D || type == TextureType::ColorArray1D;
@@ -559,7 +567,7 @@ void VisitUsages(Info& info, IR::Inst& inst) {
     case IR::Opcode::ImageSampleDrefImplicitLod:
     case IR::Opcode::ImageSampleDrefExplicitLod:
     case IR::Opcode::ImageQueryLod: {
-        const auto flags{inst.Flags<IR::TextureInstInfo>()};
+        const IR::TextureInstInfo flags{inst.Flags<IR::TextureInstInfo>()};
         const TextureType type{flags.type};
         info.uses_sampled_1d |= type == TextureType::Color1D || type == TextureType::ColorArray1D;
         info.uses_shadow_lod |= flags.is_depth != 0;
@@ -568,14 +576,14 @@ void VisitUsages(Info& info, IR::Inst& inst) {
         break;
     }
     case IR::Opcode::ImageRead: {
-        const auto flags{inst.Flags<IR::TextureInstInfo>()};
+        const IR::TextureInstInfo flags{inst.Flags<IR::TextureInstInfo>()};
         info.uses_typeless_image_reads |= flags.image_format == ImageFormat::Typeless;
         info.uses_sparse_residency |=
             inst.GetAssociatedPseudoOperation(IR::Opcode::GetSparseFromOp) != nullptr;
         break;
     }
     case IR::Opcode::ImageWrite: {
-        const auto flags{inst.Flags<IR::TextureInstInfo>()};
+        const IR::TextureInstInfo flags{inst.Flags<IR::TextureInstInfo>()};
         info.uses_typeless_image_writes |= flags.image_format == ImageFormat::Typeless;
         info.uses_image_buffers |= flags.type == TextureType::Buffer;
         break;
@@ -623,6 +631,7 @@ void VisitUsages(Info& info, IR::Inst& inst) {
     case IR::Opcode::StorageAtomicOr32:
     case IR::Opcode::StorageAtomicXor32:
     case IR::Opcode::StorageAtomicExchange32:
+    case IR::Opcode::StorageAtomicCompareExchange32:
         info.used_storage_buffer_types |= IR::Type::U32;
         break;
     case IR::Opcode::LoadStorage64:
@@ -636,6 +645,7 @@ void VisitUsages(Info& info, IR::Inst& inst) {
     case IR::Opcode::StorageAtomicOr32x2:
     case IR::Opcode::StorageAtomicXor32x2:
     case IR::Opcode::StorageAtomicExchange32x2:
+    case IR::Opcode::StorageAtomicCompareExchange32x2:
         info.used_storage_buffer_types |= IR::Type::U32x2;
         break;
     case IR::Opcode::LoadStorage128:
@@ -719,6 +729,7 @@ void VisitUsages(Info& info, IR::Inst& inst) {
     case IR::Opcode::GlobalAtomicOr64:
     case IR::Opcode::GlobalAtomicXor64:
     case IR::Opcode::GlobalAtomicExchange64:
+    case IR::Opcode::GlobalAtomicCompareExchange64:
     case IR::Opcode::StorageAtomicIAdd64:
     case IR::Opcode::StorageAtomicSMin64:
     case IR::Opcode::StorageAtomicUMin64:
@@ -728,6 +739,7 @@ void VisitUsages(Info& info, IR::Inst& inst) {
     case IR::Opcode::StorageAtomicOr64:
     case IR::Opcode::StorageAtomicXor64:
     case IR::Opcode::StorageAtomicExchange64:
+    case IR::Opcode::StorageAtomicCompareExchange64:
         info.used_storage_buffer_types |= IR::Type::U64 | IR::Type::U32x2;
         info.uses_int64_bit_atomics = true;
         break;
@@ -792,7 +804,7 @@ void VisitFpModifiers(Info& info, IR::Inst& inst) {
     case IR::Opcode::FPFloor16:
     case IR::Opcode::FPCeil16:
     case IR::Opcode::FPTrunc16: {
-        const auto control{inst.Flags<IR::FpControl>()};
+        const IR::FpControl control{inst.Flags<IR::FpControl>()};
         switch (control.fmz_mode) {
         case IR::FmzMode::DontCare:
             break;
@@ -827,7 +839,7 @@ void VisitFpModifiers(Info& info, IR::Inst& inst) {
     case IR::Opcode::FPUnordGreaterThanEqual32:
     case IR::Opcode::ConvertF16F32:
     case IR::Opcode::ConvertF64F32: {
-        const auto control{inst.Flags<IR::FpControl>()};
+        const IR::FpControl control{inst.Flags<IR::FpControl>()};
         switch (control.fmz_mode) {
         case IR::FmzMode::DontCare:
             break;
@@ -874,7 +886,7 @@ void GatherInfoFromHeader(Environment& env, Info& info) {
     if (stage == Stage::Compute) {
         return;
     }
-    const auto& header{env.SPH()};
+    const ProgramHeader& header{env.SPH()};
     if (stage == Stage::Fragment) {
         if (!info.loads_indexed_attributes) {
             return;
@@ -890,9 +902,15 @@ void GatherInfoFromHeader(Environment& env, Info& info) {
         return;
     }
     if (info.loads_indexed_attributes) {
+        // These system inputs have no fallback in the SPIR-V backend: an instruction that reads
+        // one directly needs it declared. The header lists what an indexed load can reach; it
+        // must not clear a direct read it leaves out. Generics are left to the header.
+        const auto set_system_input{[&info](IR::Attribute attribute, bool listed) {
+            info.loads.Set(attribute, listed || info.loads[attribute]);
+        }};
         for (size_t index = 0; index < IR::NUM_GENERICS; ++index) {
             const IR::Attribute attribute{IR::Attribute::Generic0X + index * 4};
-            const auto mask = header.vtg.InputGeneric(index);
+            const std::array<bool, 4> mask = header.vtg.InputGeneric(index);
             for (size_t i = 0; i < 4; ++i) {
                 info.loads.Set(attribute + i, mask[i]);
             }
@@ -901,29 +919,29 @@ void GatherInfoFromHeader(Environment& env, Info& info) {
             const u16 mask{header.vtg.clip_distances};
             info.loads.Set(IR::Attribute::ClipDistance0 + index, ((mask >> index) & 1) != 0);
         }
-        info.loads.Set(IR::Attribute::PrimitiveId, header.vtg.imap_systemb.primitive_array_id != 0);
-        info.loads.Set(IR::Attribute::Layer, header.vtg.imap_systemb.rt_array_index != 0);
+        set_system_input(IR::Attribute::PrimitiveId, header.vtg.imap_systemb.primitive_array_id != 0);
+        set_system_input(IR::Attribute::Layer, header.vtg.imap_systemb.rt_array_index != 0);
         info.loads.Set(IR::Attribute::ViewportIndex, header.vtg.imap_systemb.viewport_index != 0);
         info.loads.Set(IR::Attribute::PointSize, header.vtg.imap_systemb.point_size != 0);
-        info.loads.Set(IR::Attribute::PositionX, header.vtg.imap_systemb.position_x != 0);
-        info.loads.Set(IR::Attribute::PositionY, header.vtg.imap_systemb.position_y != 0);
-        info.loads.Set(IR::Attribute::PositionZ, header.vtg.imap_systemb.position_z != 0);
-        info.loads.Set(IR::Attribute::PositionW, header.vtg.imap_systemb.position_w != 0);
-        info.loads.Set(IR::Attribute::PointSpriteS, header.vtg.point_sprite_s != 0);
-        info.loads.Set(IR::Attribute::PointSpriteT, header.vtg.point_sprite_t != 0);
+        set_system_input(IR::Attribute::PositionX, header.vtg.imap_systemb.position_x != 0);
+        set_system_input(IR::Attribute::PositionY, header.vtg.imap_systemb.position_y != 0);
+        set_system_input(IR::Attribute::PositionZ, header.vtg.imap_systemb.position_z != 0);
+        set_system_input(IR::Attribute::PositionW, header.vtg.imap_systemb.position_w != 0);
+        set_system_input(IR::Attribute::PointSpriteS, header.vtg.point_sprite_s != 0);
+        set_system_input(IR::Attribute::PointSpriteT, header.vtg.point_sprite_t != 0);
         info.loads.Set(IR::Attribute::FogCoordinate, header.vtg.fog_coordinate != 0);
-        info.loads.Set(IR::Attribute::TessellationEvaluationPointU,
-                       header.vtg.tessellation_eval_point_u != 0);
-        info.loads.Set(IR::Attribute::TessellationEvaluationPointV,
-                       header.vtg.tessellation_eval_point_v != 0);
-        info.loads.Set(IR::Attribute::InstanceId, header.vtg.instance_id != 0);
-        info.loads.Set(IR::Attribute::VertexId, header.vtg.vertex_id != 0);
+        set_system_input(IR::Attribute::TessellationEvaluationPointU,
+                         header.vtg.tessellation_eval_point_u != 0);
+        set_system_input(IR::Attribute::TessellationEvaluationPointV,
+                         header.vtg.tessellation_eval_point_v != 0);
+        set_system_input(IR::Attribute::InstanceId, header.vtg.instance_id != 0);
+        set_system_input(IR::Attribute::VertexId, header.vtg.vertex_id != 0);
         // TODO: Legacy varyings
     }
     if (info.stores_indexed_attributes) {
         for (size_t index = 0; index < IR::NUM_GENERICS; ++index) {
             const IR::Attribute attribute{IR::Attribute::Generic0X + index * 4};
-            const auto mask{header.vtg.OutputGeneric(index)};
+            const std::array<bool, 4> mask{header.vtg.OutputGeneric(index)};
             for (size_t i = 0; i < 4; ++i) {
                 info.stores.Set(attribute + i, mask[i]);
             }
@@ -957,6 +975,25 @@ void GatherInfoFromHeader(Environment& env, Info& info) {
         // TODO: Legacy varyings
     }
 }
+// Patch variables exist only in the tessellation stages: evaluation programs read them, control
+// programs write them and read them back. No backend declares one for any other access.
+void RejectPatchAccessOutsideTessellation(Stage stage, const IR::Inst& inst) {
+    switch (inst.GetOpcode()) {
+    case IR::Opcode::GetPatch:
+        if (stage != Stage::TessellationControl && stage != Stage::TessellationEval) {
+            throw NotImplementedException("Patch load outside tessellation programs");
+        }
+        break;
+    case IR::Opcode::SetPatch:
+        if (stage != Stage::TessellationControl) {
+            throw NotImplementedException("Patch store outside tessellation control programs");
+        }
+        break;
+    default:
+        break;
+    }
+}
+
 } // Anonymous namespace
 
 void CollectShaderInfoPass(Environment& env, IR::Program& program) {
@@ -985,6 +1022,7 @@ void CollectShaderInfoPass(Environment& env, IR::Program& program) {
 
     for (IR::Block* const block : program.post_order_blocks) {
         for (IR::Inst& inst : block->Instructions()) {
+            RejectPatchAccessOutsideTessellation(program.stage, inst);
             Visit(info, inst);
         }
     }

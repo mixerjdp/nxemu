@@ -24,18 +24,21 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <ItemDefinitionGroup>
     <ClCompile>
-      <AdditionalIncludeDirectories>$(SolutionDir)external\boost;$(SolutionDir)external\ffmpeg\include;$(SolutionDir)external\fmt\include;$(SolutionDir)external\vulkan-headers\include;$(SolutionDir)external\vulkan_utility_libraries\include;$(SolutionDir)external\vulkan-memory-allocator\include;$(SolutionDir)external\xbyak;$(SolutionDir)src\3rd_party\bc_decoder;$(SolutionDir)src\3rd_party\glad\include;$(SolutionDir)src\3rd_party\microprofile;$(SolutionDir)src\3rd_party\stb;$(SolutionDir)src\nxemu-video;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(SolutionDir)external\boost;$(SolutionDir)external\ffmpeg\include;$(SolutionDir)external\fmt\include;$(SolutionDir)external\vulkan-headers\include;$(SolutionDir)external\vulkan_utility_libraries\include;$(SolutionDir)external\vulkan-memory-allocator\include;$(SolutionDir)external\xbyak;$(SolutionDir)src\3rd_party\bc_decoder;$(SolutionDir)src\3rd_party\microprofile;$(SolutionDir)src\3rd_party\stb;$(SolutionDir)src\nxemu-video;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <WarningLevel>Level3</WarningLevel>
       <UseStandardPreprocessor>true</UseStandardPreprocessor>
-      <PreprocessorDefinitions>NOMINMAX;HAS_OPENGL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="buffer_cache\buffer_base.h" />
     <ClInclude Include="shader_profile_export.h" />
     <ClInclude Include="shader_profile_discovery.h" />
+    <ClInclude Include="shader_profile_harvest.h" />
+    <ClInclude Include="shader_profile_nx.h" />
     <ClInclude Include="shader_profile_compact.h" />
+    <ClInclude Include="shader_profile_guest_state.h" />
     <ClInclude Include="shader_profile_journal.h" />
     <ClInclude Include="renderer_vulkan\guest_pipeline_recorder.h" />
     <ClInclude Include="renderer_vulkan\guest_recipe_input_cache.h" />
@@ -129,11 +132,13 @@
     <ClInclude Include="macro\macro_interpreter.h" />
     <ClInclude Include="macro\macro_jit_x64.h" />
     <ClInclude Include="memory_manager.h" />
+    <ClInclude Include="pointer_windows.h" />
     <ClInclude Include="precompiled_headers.h" />
+    <ClInclude Include="default_presentation_profile.h" />
     <ClInclude Include="present.h" />
     <ClInclude Include="pte_kind.h" />
-    <ClInclude Include="query_cache.h" />
     <ClInclude Include="query_cache\bank_base.h" />
+    <ClInclude Include="query_cache\pending_results.h" />
     <ClInclude Include="query_cache\query_bank_operations.h" />
     <ClInclude Include="query_cache\query_base.h" />
     <ClInclude Include="query_cache\query_cache.h" />
@@ -145,34 +150,6 @@
     <ClInclude Include="renderer_base.h" />
     <ClInclude Include="renderer_null\null_rasterizer.h" />
     <ClInclude Include="renderer_null\renderer_null.h" />
-    <ClInclude Include="renderer_opengl\blit_image.h" />
-    <ClInclude Include="renderer_opengl\gl_blit_screen.h" />
-    <ClInclude Include="renderer_opengl\gl_buffer_cache.h" />
-    <ClInclude Include="renderer_opengl\gl_compute_pipeline.h" />
-    <ClInclude Include="renderer_opengl\gl_device.h" />
-    <ClInclude Include="renderer_opengl\gl_fence_manager.h" />
-    <ClInclude Include="renderer_opengl\gl_graphics_pipeline.h" />
-    <ClInclude Include="renderer_opengl\gl_query_cache.h" />
-    <ClInclude Include="renderer_opengl\gl_rasterizer.h" />
-    <ClInclude Include="renderer_opengl\gl_resource_manager.h" />
-    <ClInclude Include="renderer_opengl\gl_shader_cache.h" />
-    <ClInclude Include="renderer_opengl\gl_shader_context.h" />
-    <ClInclude Include="renderer_opengl\gl_shader_manager.h" />
-    <ClInclude Include="renderer_opengl\gl_shader_util.h" />
-    <ClInclude Include="renderer_opengl\gl_staging_buffer_pool.h" />
-    <ClInclude Include="renderer_opengl\gl_state_tracker.h" />
-    <ClInclude Include="renderer_opengl\gl_texture_cache.h" />
-    <ClInclude Include="renderer_opengl\maxwell_to_gl.h" />
-    <ClInclude Include="renderer_opengl\present\filters.h" />
-    <ClInclude Include="renderer_opengl\present\fsr.h" />
-    <ClInclude Include="renderer_opengl\present\fxaa.h" />
-    <ClInclude Include="renderer_opengl\present\layer.h" />
-    <ClInclude Include="renderer_opengl\present\present_uniforms.h" />
-    <ClInclude Include="renderer_opengl\present\smaa.h" />
-    <ClInclude Include="renderer_opengl\present\util.h" />
-    <ClInclude Include="renderer_opengl\present\window_adapt_pass.h" />
-    <ClInclude Include="renderer_opengl\renderer_opengl.h" />
-    <ClInclude Include="renderer_opengl\util_shaders.h" />
     <ClInclude Include="renderer_vulkan\blit_image.h" />
     <ClInclude Include="renderer_vulkan\fixed_pipeline_state.h" />
     <ClInclude Include="renderer_vulkan\maxwell_to_vk.h" />
@@ -196,6 +173,7 @@
     <ClInclude Include="renderer_vulkan\vk_buffer_cache.h" />
     <ClInclude Include="renderer_vulkan\vk_command_pool.h" />
     <ClInclude Include="renderer_vulkan\vk_compute_pass.h" />
+    <ClInclude Include="renderer_vulkan\vk_depth_stencil_download.h" />
     <ClInclude Include="renderer_vulkan\descriptor_lookup.h" />
     <ClInclude Include="renderer_vulkan\descriptor_limits.h" />
     <ClInclude Include="renderer_vulkan\descriptor_payload.h" />
@@ -204,11 +182,13 @@
     <ClInclude Include="renderer_vulkan\vk_descriptor_pool.h" />
     <ClInclude Include="renderer_vulkan\vk_display.h" />
     <ClInclude Include="renderer_vulkan\vk_fence_manager.h" />
+    <ClInclude Include="renderer_vulkan\vk_gpu_timer.h" />
     <ClInclude Include="renderer_vulkan\vk_graphics_pipeline.h" />
     <ClInclude Include="renderer_vulkan\vk_master_semaphore.h" />
     <ClInclude Include="renderer_vulkan\vk_pipeline_cache.h" />
     <ClInclude Include="renderer_vulkan\vk_present_manager.h" />
     <ClInclude Include="renderer_vulkan\vk_query_cache.h" />
+    <ClInclude Include="renderer_vulkan\vk_query_copy.h" />
     <ClInclude Include="renderer_vulkan\vk_rasterizer.h" />
     <ClInclude Include="renderer_vulkan\vk_render_pass_cache.h" />
     <ClInclude Include="renderer_vulkan\vk_resource_pool.h" />
@@ -240,6 +220,7 @@
     <ClInclude Include="texture_cache\format_lookup_table.h" />
     <ClInclude Include="texture_cache\image_base.h" />
     <ClInclude Include="texture_cache\image_info.h" />
+    <ClInclude Include="texture_cache\expand_format.h" />
     <ClInclude Include="texture_cache\mip_levels.h" />
     <ClInclude Include="texture_cache\image_view_base.h" />
     <ClInclude Include="texture_cache\image_view_info.h" />
@@ -307,49 +288,12 @@
     <ClCompile Include="macro\macro_interpreter.cpp" />
     <ClCompile Include="macro\macro_jit_x64.cpp" />
     <ClCompile Include="memory_manager.cpp" />
+    <ClCompile Include="pointer_windows.cpp" />
     <ClCompile Include="renderer_base.cpp" />
     <ClCompile Include="renderer_null\null_rasterizer.cpp" />
     <ClCompile Include="renderer_null\renderer_null.cpp" />
-    <ClCompile Include="renderer_opengl\blit_image.cpp" />
-    <ClCompile Include="renderer_opengl\gl_blit_screen.cpp" />
-    <ClCompile Include="renderer_opengl\gl_buffer_cache.cpp" />
-    <ClCompile Include="renderer_opengl\gl_buffer_cache_base.cpp" />
-    <ClCompile Include="renderer_opengl\gl_compute_pipeline.cpp" />
-    <ClCompile Include="renderer_opengl\gl_device.cpp" />
-    <ClCompile Include="renderer_opengl\gl_fence_manager.cpp" />
-    <ClCompile Include="renderer_opengl\gl_graphics_pipeline.cpp" />
-    <ClCompile Include="renderer_opengl\gl_query_cache.cpp" />
-    <ClCompile Include="renderer_opengl\gl_rasterizer.cpp" />
-    <ClCompile Include="renderer_opengl\gl_resource_manager.cpp" />
-    <ClCompile Include="renderer_opengl\gl_shader_cache.cpp" />
-    <ClCompile Include="renderer_opengl\gl_shader_manager.cpp" />
-    <ClCompile Include="renderer_opengl\gl_shader_util.cpp" />
-    <ClCompile Include="renderer_opengl\gl_staging_buffer_pool.cpp" />
-    <ClCompile Include="renderer_opengl\gl_state_tracker.cpp" />
-    <ClCompile Include="renderer_opengl\gl_texture_cache.cpp" />
-    <ClCompile Include="renderer_opengl\gl_texture_cache_base.cpp" />
-    <ClCompile Include="renderer_opengl\present\filters.cpp">
-      <ObjectFileName>$(IntDir)/renderer_opengl/present/filters.cpp.obj</ObjectFileName>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\present\fsr.cpp">
-      <ObjectFileName>$(IntDir)/renderer_opengl/present/fsr.cpp.obj</ObjectFileName>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\present\fxaa.cpp">
-      <ObjectFileName>$(IntDir)/renderer_opengl/present/fxaa.cpp.obj</ObjectFileName>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\present\layer.cpp">
-      <ObjectFileName>$(IntDir)/renderer_opengl/present/layer.cpp.obj</ObjectFileName>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\present\smaa.cpp">
-      <ObjectFileName>$(IntDir)/renderer_opengl/present/smaa.cpp.obj</ObjectFileName>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\present\window_adapt_pass.cpp">
-      <ObjectFileName>$(IntDir)/renderer_opengl/present/window_adapt_pass.cpp.obj</ObjectFileName>
-    </ClCompile>
-    <ClCompile Include="renderer_opengl\renderer_opengl.cpp" />
-    <ClCompile Include="renderer_opengl\util_shaders.cpp" />
     <ClCompile Include="renderer_vulkan\blit_image.cpp">
-      <ObjectFileName>$(IntDir)/renderer_opengl/blit_image.cpp.obj</ObjectFileName>
+      <ObjectFileName>$(IntDir)/renderer_vulkan/blit_image.cpp.obj</ObjectFileName>
     </ClCompile>
     <ClCompile Include="renderer_vulkan\fixed_pipeline_state.cpp" />
     <ClCompile Include="renderer_vulkan\maxwell_to_vk.cpp" />
@@ -386,6 +330,7 @@
     <ClCompile Include="renderer_vulkan\vk_descriptor_pool.cpp" />
     <ClCompile Include="renderer_vulkan\vk_display.cpp" />
     <ClCompile Include="renderer_vulkan\vk_fence_manager.cpp" />
+    <ClCompile Include="renderer_vulkan\vk_gpu_timer.cpp" />
     <ClCompile Include="renderer_vulkan\vk_graphics_pipeline.cpp" />
     <ClCompile Include="renderer_vulkan\vk_master_semaphore.cpp" />
     <ClCompile Include="renderer_vulkan\vk_pipeline_cache.cpp" />
@@ -409,7 +354,12 @@
     <ClCompile Include="shader_profile.cpp" />
     <ClCompile Include="shader_profile_export.cpp" />
     <ClCompile Include="shader_profile_discovery.cpp" />
+    <ClCompile Include="shader_profile_harvest.cpp" />
+    <ClCompile Include="shader_profile_nx.cpp">
+      <AdditionalIncludeDirectories>$(SolutionDir)external\zstd\lib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
     <ClCompile Include="shader_profile_compact.cpp" />
+    <ClCompile Include="shader_profile_guest_state.cpp" />
     <ClCompile Include="shader_profile_codec.cpp">
       <AdditionalIncludeDirectories>$(SolutionDir)external\zstd\lib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
@@ -422,6 +372,7 @@
     <ClCompile Include="textures\workers.cpp" />
     <ClCompile Include="texture_cache\accelerated_swizzle.cpp" />
     <ClCompile Include="texture_cache\decode_bc.cpp" />
+    <ClCompile Include="texture_cache\expand_format.cpp" />
     <ClCompile Include="texture_cache\formatter.cpp" />
     <ClCompile Include="texture_cache\format_lookup_table.cpp" />
     <ClCompile Include="texture_cache\image_base.cpp" />
@@ -436,6 +387,7 @@
     <ClCompile Include="vulkan_common\vma.cpp" />
     <ClCompile Include="vulkan_common\vulkan_debug_callback.cpp" />
     <ClCompile Include="vulkan_common\vulkan_device.cpp" />
+    <ClCompile Include="default_presentation_profile.cpp" />
     <ClCompile Include="vulkan_common\vulkan_instance.cpp" />
     <ClCompile Include="vulkan_common\vulkan_library.cpp" />
     <ClCompile Include="vulkan_common\vulkan_memory_allocator.cpp" />
@@ -446,9 +398,6 @@
   <ItemGroup>
     <ProjectReference Include="..\3rd_party\bc_decoder\bc_decoder.vcxproj">
       <Project>{5cc7fda2-67ee-4c85-90f7-291ad93c82af}</Project>
-    </ProjectReference>
-    <ProjectReference Include="..\3rd_party\glad\glad.vcxproj">
-      <Project>{38b397d3-0155-4871-a65c-30f3f9f7dd7a}</Project>
     </ProjectReference>
     <ProjectReference Include="..\3rd_party\stb\stb.vcxproj">
       <Project>{3a62c094-dbdf-414a-a65e-ebdb939a81e5}</Project>

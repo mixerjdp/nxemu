@@ -106,15 +106,30 @@ endif()
 # ============================================================
 # Version
 # ============================================================
-set(VERSION_HEADER_IN "${CMAKE_SOURCE_DIR}/src/nxemu-core/version.h.in")
-set(VERSION_HEADER_OUT "${CMAKE_BINARY_DIR}/generated/nxemu-core/version.h")
+set(VERSION_SOURCE_DIR "${CMAKE_SOURCE_DIR}")
+set(VERSION_OUTPUT_DIR "${CMAKE_BINARY_DIR}/generated")
+set(VERSION_MODULES nxemu-core nxemu-cpu nxemu-input nxemu-loader nxemu-os nxemu-video)
 include(generate_version_header)
-set(VERSION_HEADER_IN "${CMAKE_SOURCE_DIR}/src/nxemu-cpu/version.h.in")
-set(VERSION_HEADER_OUT "${CMAKE_BINARY_DIR}/generated/nxemu-cpu/version.h")
-include(generate_version_header)
-set(VERSION_HEADER_IN "${CMAKE_SOURCE_DIR}/src/nxemu-video/version.h.in")
-set(VERSION_HEADER_OUT "${CMAKE_BINARY_DIR}/generated/nxemu-video/version.h")
-include(generate_version_header)
+
+set(_nxemu_version_headers)
+foreach(_module IN LISTS VERSION_MODULES)
+    list(APPEND _nxemu_version_headers "${VERSION_OUTPUT_DIR}/${_module}/version.h")
+endforeach()
+string(REPLACE ";" "," _nxemu_version_modules "${VERSION_MODULES}")
+set(_nxemu_version_git)
+if(GIT_EXECUTABLE)
+    set(_nxemu_version_git "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}")
+endif()
+add_custom_target(nxemu_version ALL
+    COMMAND ${CMAKE_COMMAND}
+        "-DVERSION_SOURCE_DIR=${VERSION_SOURCE_DIR}"
+        "-DVERSION_OUTPUT_DIR=${VERSION_OUTPUT_DIR}"
+        "-DVERSION_MODULES=${_nxemu_version_modules}"
+        ${_nxemu_version_git}
+        "-DANDROID=${ANDROID}"
+        -P "${CMAKE_SOURCE_DIR}/src/cmake/modules/generate_version_header.cmake"
+    BYPRODUCTS ${_nxemu_version_headers}
+    VERBATIM)
 
 # ============================================================
 # Include directories
@@ -132,7 +147,6 @@ if(WIN32)
     add_compile_definitions(NOMINMAX BOOST_ALL_NO_LIB)
 endif()
 add_subdirectory(src/3rd_party/lz4)
-add_subdirectory(src/3rd_party/glad)
 add_subdirectory(src/3rd_party/bc_decoder)
 add_subdirectory(src/3rd_party/nx_tzdb)
 if(NOT ANDROID)
@@ -141,13 +155,12 @@ endif()
 add_subdirectory(src/common)
 add_subdirectory(src/network)
 add_subdirectory(src/yuzu_common)
-add_subdirectory(src/yuzu_hid_core)
-add_subdirectory(src/yuzu_input_common)
 add_subdirectory(src/yuzu_shader_recompiler)
 add_subdirectory(src/yuzu_video_core)
 add_subdirectory(src/yuzu_audio_core)
 add_subdirectory(src/nxemu-core)
 add_subdirectory(src/nxemu-cpu)
+add_subdirectory(src/nxemu-input)
 add_subdirectory(src/nxemu-loader)
 add_subdirectory(src/nxemu-os)
 add_subdirectory(src/nxemu-video)
@@ -168,9 +181,9 @@ endif()
 # These targets correspond to projects that import platform.props in nxemu.sln.
 # Do not propagate /GS- to additional dependency targets, examples or tests.
 if(MSVC)
-    foreach(_target nxemu nxemu_ui nxemu_core nxemu-cpu nxemu-loader nxemu-os nxemu-video
-            common network yuzu_common hid_core input_common shader_recompiler video_core
-            yuzu_audio_core ui_packer bc_decoder discord-rpc glad lz4 stb_dxt
+    foreach(_target nxemu nxemu_ui nxemu_core nxemu-cpu nxemu-input nxemu-loader nxemu-os nxemu-video
+            common network yuzu_common shader_recompiler video_core
+            yuzu_audio_core ui_packer bc_decoder discord-rpc lz4 stb_dxt
             fmt nxemu_libusb SDL3-shared rmlui_core freetype enet mcl opus sirit
             libzstd_static zlibstatic minizip Zydis Zycore cubeb speex)
         nxemu_apply_legacy_stack_settings(${_target})

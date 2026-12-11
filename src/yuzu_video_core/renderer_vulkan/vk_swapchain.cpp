@@ -17,6 +17,9 @@
 #include "yuzu_video_core/renderer_vulkan/swapchain_present_mode.h"
 #include "nxemu-os/os_settings_identifiers.h"
 #include <nxemu-module-spec/base.h>
+#if defined(__ANDROID__) && defined(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
+#include "yuzu_common/android/performance_hint.h"
+#endif
 
 extern IModuleSettings * g_settings;
 
@@ -31,7 +34,7 @@ VkSurfaceFormatKHR ChooseSwapSurfaceFormat(vk::Span<VkSurfaceFormatKHR> formats)
         format.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
         return format;
     }
-    const auto& found = std::find_if(formats.begin(), formats.end(), [](const auto& format) {
+    const VkSurfaceFormatKHR* found = std::find_if(formats.begin(), formats.end(), [](const auto& format) {
         return format.format == VK_FORMAT_B8G8R8A8_UNORM &&
                format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     });
@@ -47,7 +50,7 @@ static VkPresentModeKHR ChooseSwapPresentMode(bool has_imm, bool has_mailbox,
 }
 
 VkExtent2D ChooseSwapExtent(const VkSurfaceCapabilitiesKHR& capabilities, u32 width, u32 height) {
-    constexpr auto undefined_size{std::numeric_limits<u32>::max()};
+    constexpr u32 undefined_size{std::numeric_limits<u32>::max()};
     if (capabilities.currentExtent.width != undefined_size) {
         return capabilities.currentExtent;
     }
@@ -87,8 +90,8 @@ void Swapchain::Create(VkSurfaceKHR surface_, u32 width_, u32 height_) {
     height = height_;
     surface = surface_;
 
-    const auto physical_device = device.GetPhysical();
-    const auto capabilities{physical_device.GetSurfaceCapabilitiesKHR(surface)};
+    const vk::PhysicalDevice physical_device = device.GetPhysical();
+    const VkSurfaceCapabilitiesKHR capabilities{physical_device.GetSurfaceCapabilitiesKHR(surface)};
     if (capabilities.maxImageExtent.width == 0 || capabilities.maxImageExtent.height == 0) {
         // The surface is temporarily unusable (for example minimized). Retire
         // the old swapchain now: it may refer to an about-to-be-released surface.
@@ -104,6 +107,9 @@ void Swapchain::Create(VkSurfaceKHR surface_, u32 width_, u32 height_) {
 }
 
 Swapchain::AcquireResult Swapchain::AcquireNextImage(u64 timeout_ns) {
+#if defined(__ANDROID__) && defined(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
+    const Common::Android::PerformanceHintWait hint_wait;
+#endif
     const VkResult result = device.GetLogical().AcquireNextImageKHR(
         *swapchain, timeout_ns, *present_semaphores[frame_index],
         VK_NULL_HANDLE, &image_index);
@@ -137,7 +143,7 @@ Swapchain::AcquireResult Swapchain::AcquireNextImage(u64 timeout_ns) {
 }
 
 bool Swapchain::Present(VkSemaphore render_semaphore) {
-    const auto present_queue{device.GetPresentQueue()};
+    const vk::Queue present_queue{device.GetPresentQueue()};
     const VkPresentInfoKHR present_info{
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
         .pNext = nullptr,
@@ -178,9 +184,9 @@ bool Swapchain::Present(VkSemaphore render_semaphore) {
 }
 
 void Swapchain::CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities) {
-    const auto physical_device{device.GetPhysical()};
-    const auto formats{physical_device.GetSurfaceFormatsKHR(surface)};
-    const auto present_modes = physical_device.GetSurfacePresentModesKHR(surface);
+    const vk::PhysicalDevice physical_device{device.GetPhysical()};
+    const std::vector<VkSurfaceFormatKHR> formats{physical_device.GetSurfaceFormatsKHR(surface)};
+    const std::vector<VkPresentModeKHR> present_modes = physical_device.GetSurfacePresentModesKHR(surface);
     has_mailbox = std::find(present_modes.begin(), present_modes.end(),
                             VK_PRESENT_MODE_MAILBOX_KHR) != present_modes.end();
     has_imm = std::find(present_modes.begin(), present_modes.end(),
@@ -249,7 +255,7 @@ void Swapchain::CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities) {
         swapchain_ci.flags |= VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR;
     }
     // Request the size again to reduce the possibility of a TOCTOU race condition.
-    const auto updated_capabilities = physical_device.GetSurfaceCapabilitiesKHR(surface);
+    const VkSurfaceCapabilitiesKHR updated_capabilities = physical_device.GetSurfaceCapabilitiesKHR(surface);
     swapchain_ci.imageExtent = ChooseSwapExtent(updated_capabilities, width, height);
     // Don't add code within this and the swapchain creation.
     swapchain = device.GetLogical().CreateSwapchainKHR(swapchain_ci);
@@ -291,7 +297,7 @@ void Swapchain::Destroy() {
 }
 
 bool Swapchain::NeedsPresentModeUpdate() const {
-    const auto requested_mode = ChooseSwapPresentMode(has_imm, has_mailbox, has_fifo_relaxed);
+    const VkPresentModeKHR requested_mode = ChooseSwapPresentMode(has_imm, has_mailbox, has_fifo_relaxed);
     return present_mode != requested_mode;
 }
 

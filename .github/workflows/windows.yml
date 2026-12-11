@@ -8,7 +8,8 @@ permissions:
   contents: read
 concurrency:
   group: windows-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Let master runs finish so they save the shared caches.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 jobs:
   build:
     runs-on: windows-2022
@@ -17,32 +18,55 @@ jobs:
       run:
         shell: pwsh
     env:
-      SCCACHE_CACHE_SIZE: 2G
-      SCCACHE_IDLE_TIMEOUT: '0'
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPILERCHECK: content
+      CCACHE_DEPEND: '1'
+      CCACHE_COMPRESSLEVEL: '6'
       NXEMU_BUILD_JOBS: '4'
+      GLSLANG_VERSION: '16.6.0'
+      GLSLANG_SHA256: '82bf434e69b9bb4829de7e2b4bc2c5e7a7861e53d66cf75e5cc70f5f694a8d9b'
     steps:
       - name: Fetch dependencies in parallel
         run: git config --global submodule.fetchJobs 4
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          submodules: recursive
+          submodules: false
+      # Only the main repository needs its history (the build number counts its
+      # commits): submodules come without theirs, several hundred MB less to fetch.
+      - name: Fetch submodules
+        shell: bash
+        run: bash src/script/fetch_submodules.sh 8
+      - name: Restore verified Windows tool archives
+        id: tools-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/ccache-tools/*.zip
+            ${{ runner.temp }}/glslang.zip
+          key: windows-tools-v2-${{ env.GLSLANG_VERSION }}-${{ env.GLSLANG_SHA256 }}-${{ hashFiles('src/script/setup_ccache_windows.ps1') }}
+      # ccache rather than sccache: its direct mode answers a hit from the include
+      # list without running the MSVC preprocessor, which is most of a warm build.
       - name: Install compiler cache
         id: compiler-cache
         run: |
-          ./src/script/setup_sccache_windows.ps1
-          (Join-Path $PWD 'build/sccache-tools') >> $env:GITHUB_PATH
-          "SCCACHE_DIR=$(Join-Path $PWD 'build/sccache')" >> $env:GITHUB_ENV
-          sccache --version
-          if ($LASTEXITCODE -ne 0) { throw 'sccache installation failed' }
+          ./src/script/setup_ccache_windows.ps1
+          (Join-Path $PWD 'build/ccache-tools') >> $env:GITHUB_PATH
+          "CCACHE_DIR=$(Join-Path $PWD 'build/ccache')" >> $env:GITHUB_ENV
+          "CCACHE_BASEDIR=$PWD" >> $env:GITHUB_ENV
+          ccache --version
+          if ($LASTEXITCODE -ne 0) { throw 'ccache installation failed' }
       - name: Install shader compiler
         run: |
           # Only the offline shader compiler is needed; Vulkan headers are in-tree.
-          $version = '16.6.0'
+          $version = $env:GLSLANG_VERSION
           $archive = Join-Path $env:RUNNER_TEMP glslang.zip
           $toolDir = Join-Path $env:RUNNER_TEMP glslang
-          Invoke-WebRequest -Uri "https://github.com/KhronosGroup/glslang/releases/download/$version/glslang-$version-windows-x86_64-release.zip" -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 5
-          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '82bf434e69b9bb4829de7e2b4bc2c5e7a7861e53d66cf75e5cc70f5f694a8d9b') {
+          $expectedHash = $env:GLSLANG_SHA256
+          if (!(Test-Path $archive -PathType Leaf) -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne $expectedHash) {
+            Invoke-WebRequest -Uri "https://github.com/KhronosGroup/glslang/releases/download/$version/glslang-$version-windows-x86_64-release.zip" -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 5
+          }
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expectedHash) {
             throw 'The downloaded glslang archive failed its SHA256 check.'
           }
           Expand-Archive -Path $archive -DestinationPath $toolDir -Force
@@ -52,38 +76,78 @@ jobs:
           $binDir >> $env:GITHUB_PATH
           & (Join-Path $binDir glslangValidator.exe) --version
           if ($LASTEXITCODE -ne 0) { throw 'glslang installation failed' }
+      - name: Save Windows tool archives
+        if: ${{ github.ref == 'refs/heads/master' && steps.tools-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/ccache-tools/*.zip
+            ${{ runner.temp }}/glslang.zip
+          key: ${{ steps.tools-cache.outputs.cache-primary-key }}
       - name: Identify cache toolchain
         id: toolchain
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs = & $vswhere -latest -version '[17.0,18.0)' -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           $versionFile = Join-Path $vs 'VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt'
-          $identity = (Get-Content $versionFile -Raw) + (& cmake --version | Out-String) + (& ninja --version | Out-String) + (& sccache --version | Out-String)
+          $identity = (Get-Content $versionFile -Raw) + (& cmake --version | Out-String) + (& ninja --version | Out-String) + (& ccache --version | Out-String)
           $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($identity))).ToLowerInvariant()
           "fingerprint=$hash" >> $env:GITHUB_OUTPUT
+          # Git object IDs of what the /GL JIT objects of nxemu-cpu are built from:
+          # dynarmic includes only itself and these submodules (zydis and zycore for
+          # common/x64_disassemble.cpp). A change elsewhere (nxemu-os, yuzu_common...)
+          # keeps the .iobj and the link incremental.
+          $cpu = git ls-tree HEAD -- CMakeLists.txt src/cmake src/nxemu-cpu/CMakeLists.txt src/nxemu-cpu/dynarmic external/mcl external/fmt external/xbyak external/boost external/robin-map external/oaknut external/zydis external/zycore | Out-String
+          if ($LASTEXITCODE -ne 0 -or -not $cpu) { throw 'Could not list the CPU sources' }
+          $cpuHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($cpu))).ToLowerInvariant()
+          "cpu=$cpuHash" >> $env:GITHUB_OUTPUT
       - name: Restore compiler cache
         id: build-cache
         uses: actions/cache/restore@v4
         with:
-          path: ${{ env.SCCACHE_DIR }}
-          key: windows-x64-release-v1-${{ steps.toolchain.outputs.fingerprint }}-${{ github.sha }}
+          path: ${{ env.CCACHE_DIR }}
+          # Snapshots are written only on master, one per refreshing commit;
+          # Cache maintenance keeps the newest one.
+          key: windows-x64-ccache-v1-${{ steps.toolchain.outputs.fingerprint }}-${{ github.sha }}
           restore-keys: |
-            windows-x64-release-v1-${{ steps.toolchain.outputs.fingerprint }}-
+            windows-x64-ccache-v1-${{ steps.toolchain.outputs.fingerprint }}-
       # MSVC validates these intermediate optimization results at link time.
-      # Keep them separate so existing sccache archives remain reusable.
+      # Keep them separate so existing compiler cache archives remain reusable.
+      # Reuse them only for the same JIT sources: an incremental LTCG link over
+      # an .iobj made from older JIT objects fails with LNK1103. A restored one
+      # saves ~2 min of LTCG code generation on the critical path.
       - name: Restore CPU link cache
-        uses: actions/cache@v4
+        id: cpu-link-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             modules/x64/cpu/Release/nxemu-cpu.iobj
             modules/x64/cpu/Release/nxemu-cpu.ipdb
-          key: windows-cpu-ltcg-v1-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('CMakeLists.txt', 'src/nxemu-cpu/CMakeLists.txt', 'src/cmake/modules/nxemu_linker.cmake') }}-${{ github.sha }}
+          # Never an exact hit: the newest entry for these JIT sources is restored, so
+          # one that master rebuilt after a rejected link replaces the rejected one.
+          key: windows-cpu-ltcg-v4-${{ steps.toolchain.outputs.fingerprint }}-${{ steps.toolchain.outputs.cpu }}-${{ github.sha }}
           restore-keys: |
-            windows-cpu-ltcg-v1-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('CMakeLists.txt', 'src/nxemu-cpu/CMakeLists.txt', 'src/cmake/modules/nxemu_linker.cmake') }}-
+            windows-cpu-ltcg-v4-${{ steps.toolchain.outputs.fingerprint }}-${{ steps.toolchain.outputs.cpu }}-
       - name: Reset compiler cache statistics
-        run: sccache --zero-stats
+        run: |
+          ccache --zero-stats
+          "NXEMU_CACHE_USE_START=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" >> $env:GITHUB_ENV
       - name: Build
-        run: ./src/script/build_windows.ps1 Release -CMakeArguments @('-DCMAKE_CONFIGURATION_TYPES=Release', '-DNXEMU_USE_SCCACHE=ON', '-DNXEMU_USE_CCACHE=OFF', '-DNXEMU_BUILD_UI_SETTINGS_TESTS=ON')
+        run: |
+          $arguments = @('-DCMAKE_CONFIGURATION_TYPES=Release', '-DNXEMU_USE_SCCACHE=OFF', '-DNXEMU_USE_CCACHE=ON', '-DNXEMU_BUILD_UI_SETTINGS_TESTS=ON')
+          $logPath = Join-Path $env:RUNNER_TEMP 'windows-build.log'
+          try {
+            ./src/script/build_windows.ps1 Release -CMakeArguments $arguments *>&1 | Tee-Object -FilePath $logPath
+          } catch {
+            $ltcgFailure = (Test-Path $logPath) -and (Select-String -Path $logPath -Pattern 'LNK1103|LNK1257|nxemu-cpu\.iobj' -Quiet)
+            if (-not '${{ steps.cpu-link-cache.outputs.cache-matched-key }}' -or -not $ltcgFailure) { throw }
+            # If the key ever misses a JIT input, do not fail: link once without the .iobj.
+            Write-Output "::warning::Build failed with a restored nxemu-cpu.iobj; retrying with a full LTCG link"
+            Remove-Item modules/x64/cpu/Release/nxemu-cpu.iobj, modules/x64/cpu/Release/nxemu-cpu.ipdb -Force -ErrorAction SilentlyContinue
+            # Master saves the rebuilt link cache so later builds stop restoring this one.
+            "NXEMU_LTCG_REJECTED=true" >> $env:GITHUB_ENV
+            ./src/script/build_windows.ps1 Release -CMakeArguments $arguments
+          }
       - name: Test
         run: |
           # Each step starts a fresh shell; initialise MSVC before further builds.
@@ -96,24 +160,57 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
       - name: Compiler cache statistics
         if: ${{ always() && steps.compiler-cache.outcome == 'success' }}
+        run: ccache --show-stats --verbose
+      # Refresh the shared snapshot as soon as master drifts from it, not once a day:
+      # a header change merged after the daily snapshot made every pull request
+      # rebuild almost everything until the next day.
+      - name: Check compiler cache freshness
+        id: cache-freshness
+        if: ${{ steps.build-cache.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' }}
+        run: python src/script/ci_cache.py decide --tool ccache --master "${{ github.ref == 'refs/heads/master' }}" --matched-key "${{ steps.build-cache.outputs.cache-matched-key }}" --cache-hit "${{ steps.build-cache.outputs.cache-hit }}"
+      # Keep only what this build used, so the snapshot does not grow day after day.
+      - name: Trim compiler cache
+        if: ${{ steps.cache-freshness.outputs.save == 'true' }}
         run: |
-          sccache --show-stats
-          sccache --stop-server
+          $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$env:NXEMU_CACHE_USE_START + 60
+          ccache --evict-older-than "${age}s"
+          if ($LASTEXITCODE -ne 0) { throw 'ccache eviction failed' }
+          ccache --show-stats
       - name: Save compiler cache
-        if: ${{ !cancelled() && steps.build-cache.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' }}
+        if: ${{ steps.cache-freshness.outputs.save == 'true' }}
         uses: actions/cache/save@v4
         with:
           path: |
-            ${{ env.SCCACHE_DIR }}
+            ${{ env.CCACHE_DIR }}
           key: ${{ steps.build-cache.outputs.cache-primary-key }}
+      - name: Save CPU link cache
+        if: ${{ github.ref == 'refs/heads/master' && steps.cpu-link-cache.outcome == 'success' && (steps.cpu-link-cache.outputs.cache-matched-key == '' || env.NXEMU_LTCG_REJECTED == 'true') }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            modules/x64/cpu/Release/nxemu-cpu.iobj
+            modules/x64/cpu/Release/nxemu-cpu.ipdb
+          key: ${{ steps.cpu-link-cache.outputs.cache-primary-key }}
 
       - name: Package
         run: |
           New-Item -ItemType Directory -Force package | Out-Null
-          Compress-Archive -Path bin/x64/Release/nxemu.exe, bin/x64/Release/SDL3.dll, bin/x64/Release/nxemu.lang, bin/x64/Release/modules, bin/x64/Release/ui -DestinationPath package/NxEmu-windows-x64.zip -Force
+          # The bundled mods: each game's folder in the mods repo is named "<game> [<title id>]"
+          $mods = New-Item -ItemType Directory -Force build/package/mods
+          Get-ChildItem external/nxemu-switch-mods -Directory | Where-Object { $_.Name.EndsWith(']') } | Copy-Item -Destination $mods -Recurse
+          Compress-Archive -Path bin/x64/Release/nxemu.exe, bin/x64/Release/SDL3.dll, bin/x64/Release/nxemu.lang, config/game_defaults.json, bin/x64/Release/modules, bin/x64/Release/ui, $mods -DestinationPath package/NxEmu-windows-x64.zip -Force
           $symbols = @(Get-ChildItem bin/x64/Release, modules/x64 -Recurse -Filter *.pdb)
           if ($symbols.Count -eq 0) { throw 'Linker debug symbols were not generated' }
           Compress-Archive -Path $symbols.FullName -DestinationPath package/NxEmu-windows-x64-symbols.zip -Force
+      - name: Check package contents
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path package/NxEmu-windows-x64.zip))
+          $files = @($zip.Entries | Where-Object Length -gt 0 | ForEach-Object FullName)
+          $zip.Dispose()
+          foreach ($required in 'nxemu.exe', 'SDL3.dll', 'nxemu.lang', 'game_defaults.json') {
+            if ($files -notcontains $required) { throw "The package has no $required beside nxemu.exe" }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: NxEmu-windows-x64

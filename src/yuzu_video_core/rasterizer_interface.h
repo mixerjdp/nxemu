@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
+#include "nxemu-module-spec/base.h"
 
+#include <string>
 #include <string_view>
 #include <functional>
 #include <optional>
@@ -11,6 +13,7 @@
 #include <vector>
 #include "yuzu_common/common_types.h"
 #include "yuzu_common/polyfill_thread.h"
+#include "yuzu_video_core/buffer_cache/uniform_stream_reuse.h"
 #include "yuzu_video_core/cache_types.h"
 #include "yuzu_video_core/engines/fermi_2d.h"
 #include "yuzu_video_core/gpu.h"
@@ -26,7 +29,13 @@ struct ChannelState;
 }
 } // namespace Tegra
 
+nxinterface ISystemloader;
+
 namespace VideoCore {
+
+/// Draw records the host GPU work. Decode runs DmaPusher ahead of it when the GPU work is split.
+enum class GpuThreadRole : u8 { None, Draw, Decode };
+inline thread_local GpuThreadRole gpu_thread_role{};
 
 enum class LoadCallbackStage {
     Prepare,
@@ -37,6 +46,15 @@ enum class LoadCallbackStage {
     BuildProfile,
 };
 using DiskResourceLoadCallback = std::function<void(LoadCallbackStage, std::size_t, std::size_t)>;
+// A shader file imported into the local cache while the game loads. The renderer
+// sets imported, or explains in error why nothing was imported.
+struct ShaderImportRequest {
+    std::string file;
+    bool imported{};
+    std::string error;
+    ISystemloader* loader{};
+    bool import_only{true};
+};
 
 /// How guest memory sharing a host page with a CPU access can be exposed.
 enum class SharedPageAccess {
@@ -56,6 +74,12 @@ public:
     /// Returns false when the host needs the parameters of the draw on the CPU, nothing is drawn
     virtual bool DrawIndirect() {
         return true;
+    }
+
+    /// True when DrawIndirect never returns false for an indexed draw, whatever the pipeline.
+    /// Fixed for the device, the decode thread reads it.
+    virtual bool SupportsNativeIndexedIndirect() const {
+        return false;
     }
 
     /// Dispatches an draw texture invocation
@@ -80,6 +104,17 @@ public:
     /// Signal disabling of a uniform buffer
     virtual void DisableGraphicsUniformBuffer(size_t stage, u32 index) = 0;
 
+    virtual bool PrefetchUniform(size_t stage, u32 index, DAddr device_addr, u32 max_size,
+                                 VideoCommon::UniformPrefetch& prefetch) {
+        return false;
+    }
+    virtual u64 UniformPrefetchPosition() {
+        return 0;
+    }
+    virtual void ApplyUniformPrefetch(size_t stage, u32 index,
+                                      const VideoCommon::UniformPrefetch& prefetch) {}
+    virtual void ResetUniformPrefetch(u64 position) {}
+
     /// Signal a GPU based semaphore as a fence
     virtual void SignalFence(std::function<void()>&& func) = 0;
 
@@ -94,6 +129,9 @@ public:
 
     /// Signal a GPU based syncpoint as a fence
     virtual void SignalSyncPoint(u32 value) = 0;
+
+    /// SignalSyncPoint for a syncpoint whose host value the decode thread raised already
+    virtual void SignalSyncPointPassedAtDecode(u32 value) = 0;
 
     /// Signal a GPU based reference as point
     virtual void SignalReference() = 0;
@@ -115,6 +153,12 @@ public:
     /// behind data the guest reads.
     virtual bool MayFlushSharedPage(DAddr addr, u64 size) { return true; }
 
+    /// Lock-free: false proves that no compute dispatch ever wrote this memory
+    virtual bool MayHaveComputeWrites(DAddr addr, u64 size) { return true; }
+
+    /// Lock-free: changes when MayHaveComputeWrites may answer true for more memory
+    virtual u64 ComputeWriteEpoch() { return 0; }
+
     /// Check if guest memory sharing a host page with a CPU access is behind data the guest
     /// reads, and let later asynchronous publications keep it current.
     virtual SharedPageAccess ObserveSharedPage(DAddr addr, u64 size) {
@@ -123,12 +167,17 @@ public:
     /// Lock-free: true when guest memory sharing a host page with a CPU access may wait for an
     /// asynchronous copy that keeps it inaccessible until it is published.
     virtual bool AwaitsProtectedDownload(DAddr addr, u64 size) { return false; }
+    virtual bool AwaitsProtectedBufferDownload(DAddr addr, u64 size) { return false; }
+    virtual bool HasReadCachedProtectedDownloads() const { return false; }
+    virtual void WaitProtectedBufferDownloads(DAddr addr, u64 size) {}
 
     /// Commit the pending readbacks. Return true when the CPU cannot see any readback in
     /// flight before its publication, so a GPU signal may be published ahead of the GPU.
     virtual bool CommitReadbacksForEarlySignal() { return true; }
 
     /// True when a query result in the region is not written to guest memory yet.
+    /// Backends (such as Metal) may perform a bounded wait on already-submitted GPU work
+    /// and resolve ready results inline before returning.
     virtual bool HasPendingResult(DAddr addr, u64 size) { return false; }
 
     /// Append the ranges of a region holding pending query results that the GPU already
@@ -152,10 +201,47 @@ public:
         }
     }
 
+    virtual void InnerConstBufferInvalidation(
+        std::span<const std::pair<DAddr, std::size_t>> sequences) {
+        InnerInvalidation(sequences);
+    }
+
     /// Notify rasterizer that any caches of the specified region are desync with guest
     virtual void OnCacheInvalidation(PAddr addr, u64 size) = 0;
 
+    /// The CPU wrote somewhere in the range, not necessarily all of it
+    virtual void OnCoarseCacheInvalidation(PAddr addr, u64 size) {
+        OnCacheInvalidation(addr, size);
+    }
+
+    /// The CPU will likely write the range next, but has not yet. Only the buffer cache drops
+    /// its copy, from the start of the range up to the first page the GPU wrote: other caches
+    /// keep their pages protected and see the real write. Returns the bytes invalidated.
+    virtual u64 OnCacheInvalidationAhead(PAddr addr, u64 size) {
+        return 0;
+    }
+
     virtual bool OnCPUWrite(PAddr addr, u64 size) = 0;
+
+    /// Lock-free: true when the region is cached only to keep pending query results
+    /// unreadable. No other cache tracks CPU accesses there.
+    virtual bool IsCachedOnlyForQueryResults(DAddr addr, u64 size) const {
+        return false;
+    }
+    virtual bool IsReadCachedOnlyForQueryResults(DAddr addr, u64 size) const {
+        return false;
+    }
+
+    /// The guest may have written memory it ordered before this point, without reporting it
+    virtual void OnGuestSynchronization() {}
+
+    virtual void WaitInPlaceReads(DAddr addr, u64 size) {}
+    /// GPU thread only
+    virtual void ServiceInPlaceWaits() {}
+    virtual void StopInPlaceWaits() {}
+
+    /// GPU thread only: before work that may wait for another thread, and when it runs out of work
+    virtual void ReleaseDrawLocks() {}
 
     /// Sync memory between guest and host.
     virtual void InvalidateGPUCache() = 0;
@@ -167,11 +253,6 @@ public:
     /// Preserve their contents when the physical backing keeps its data.
     virtual void ModifyGPUMemory(size_t as_id, GPUVAddr addr, u64 size,
                                  bool preserve_contents = false) = 0;
-
-    /// Notify rasterizer that any caches of the specified region should be flushed to Switch memory
-    /// and invalidated
-    virtual void FlushAndInvalidateRegion(
-        DAddr addr, u64 size, VideoCommon::CacheType which = VideoCommon::CacheType::All) = 0;
 
     /// Notify the host renderer to wait for previous primitive and compute operations.
     virtual void WaitForIdle() = 0;
@@ -192,6 +273,10 @@ public:
         return false;
     }
 
+    virtual bool TryFlushQueryResults(DAddr addr, u64 size) {
+        return true;
+    }
+
     /// Attempt to use a faster method to perform a surface copy
     [[nodiscard]] virtual bool AccelerateSurfaceCopy(
         const Tegra::Engines::Fermi2D::Surface& src, const Tegra::Engines::Fermi2D::Surface& dst,
@@ -204,7 +289,7 @@ public:
     virtual void AccelerateInlineToMemory(GPUVAddr address, size_t copy_size, std::span<const u8> memory) = 0;
 
     /// Initialize disk cached resources for the game being emulated
-    virtual void LoadDiskResources(u64 title_id, std::stop_token stop_loading,  const DiskResourceLoadCallback& callback, std::string_view content_identity = {}, std::string_view game_path = {}, std::string_view game_context = {}) {}
+    virtual void LoadDiskResources(u64 title_id, std::stop_token stop_loading,  const DiskResourceLoadCallback& callback, std::string_view content_identity = {}, std::string_view game_path = {}, std::string_view game_context = {}, ShaderImportRequest* import = nullptr) {}
 
     virtual void InitializeChannel(Tegra::Control::ChannelState& channel) {}
 

@@ -32,9 +32,11 @@ class GuestRecipeInputCache {
 public:
     void EnableDiagnosticKeys() noexcept { diagnostic_keys = true; }
     const Key& DiagnosticKey() const noexcept { return diagnostic_key; }
+    static constexpr size_t StateSlots = Slots;
     struct State {
         Key key{};
-        // Non-owning: recorder journal nodes stay stable until recorder teardown.
+        // Non-owning: the recorder's copy for this slot (see SlotOf), null until
+        // the state's recipe is known. A slot reused for other inputs resets it.
         const VideoCommon::ShaderProfile::Journal::Entry* entry{};
         FixedPipelineState projected{};
         bool valid{};
@@ -51,7 +53,7 @@ public:
     // earlier recorder can only miss, never match other prefix words.
     GuestRecipeInputCache() : storage(std::make_unique<Storage>()),
         generation(instances.fetch_add(1, std::memory_order_relaxed) << 40) {
-        auto dirty=std::make_unique<Tegra::Engines::Maxwell3D::DirtyState>();
+        std::unique_ptr<Tegra::Engines::Maxwell3D::DirtyState> dirty=std::make_unique<Tegra::Engines::Maxwell3D::DirtyState>();
         GuestPipelineState::Track(*dirty);
         static_assert(Maxwell::NUM_REGS <= UINT16_MAX);
         for(size_t method=0;method<Maxwell::NUM_REGS;++method)
@@ -59,7 +61,7 @@ public:
                 if(dirty->shader_profile_registers[method] & (1U<<group))
                     storage->groups[group].methods.push_back(static_cast<u16>(method));
         for(size_t i=0;i<=Groups;++i) {
-            auto& group=storage->groups[i];
+            Group& group=storage->groups[i];
             group.current.resize(i==Groups?104:group.methods.size());
             // Shader combinations need more ways to survive revisits than the
             // low-cardinality register groups. Keep all policies bounded; a
@@ -95,18 +97,18 @@ public:
 private:
     // Exact id of one group's current words (register values, or the key prefix).
     u64 GroupId(size_t i, const Maxwell* regs, const void* prefix) {
-        auto& group=storage->groups[i];
+        Group& group=storage->groups[i];
         if(i==Groups)std::memcpy(group.current.data(),prefix,104*sizeof(u32));
         else for(size_t word=0;word<group.methods.size();++word)
             group.current[word]=regs->reg_array[group.methods[word]];
-        const auto hash=Hash{}(group.current.data(),group.current.size()*sizeof(u32));
+        const u64 hash=Hash{}(group.current.data(),group.current.size()*sizeof(u32));
         if (diagnostic_keys) diagnostic_key[i==Groups?Groups+2:i]=hash;
         const size_t slots=group.slots.size();
         const size_t set=hash & (group.next.size()-1), begin=set*Ways;
         size_t selected=slots;
         for(size_t way=0;way<Ways;++way) {
             const size_t index=begin+way;
-            const auto& slot=group.slots[index];
+            const RawSlot& slot=group.slots[index];
             if(slot.id && slot.hash==hash && std::equal(group.current.begin(),group.current.end(),
                 group.values.begin()+index*group.current.size())) {
                 selected=index;break;
@@ -130,10 +132,10 @@ private:
         } else set=Hash{}(key.data(),sizeof(key))%Sets;
         const size_t begin=set*Ways;
         for(size_t way=0;way<Ways;++way) {
-            auto& state=storage->states[begin+way];
+            State& state=storage->states[begin+way];
             if(state.valid && state.entry && state.key==key)return {&state,true};
         }
-        auto& state=storage->states[begin+storage->next[set]++%Ways];
+        State& state=storage->states[begin+storage->next[set]++%Ways];
         // Preserve projected until the caller supplies the replacement. This
         // permits reusing the previous projection for a prefix-only miss, even
         // when the replacement happens to evict that same State slot.
@@ -141,6 +143,10 @@ private:
         return {&state,false};
     }
 public:
+    // Index of a state returned by Find, below StateSlots.
+    size_t SlotOf(const State* state) const noexcept {
+        return static_cast<size_t>(state - storage->states.data());
+    }
     // Recomputes the incremental group hashes the engine keeps in its dirty state.
     void RefreshHashes(const Maxwell& regs, Tegra::Engines::Maxwell3D::DirtyState& dirty, u64 groups) const noexcept {
         groups &= GuestPipelineState::All;
@@ -172,7 +178,7 @@ public:
     u64 PrefixId() const noexcept { return key[Groups+2]; }
     size_t StorageBytes() const noexcept {
         size_t bytes=sizeof(Storage);
-        for(const auto& group:storage->groups)
+        for(const Group& group:storage->groups)
             bytes+=group.methods.capacity()*sizeof(u16)+(group.current.capacity()+group.values.capacity())*sizeof(u32)+
                    group.slots.capacity()*sizeof(RawSlot)+group.next.capacity()*sizeof(u8);
         return bytes;

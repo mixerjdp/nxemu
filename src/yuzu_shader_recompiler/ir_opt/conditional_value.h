@@ -38,15 +38,15 @@ public:
     bool CrossesLoop(const IR::Inst * phi)
     {
         if (!prepared) Prepare();
-        if (const auto found = cross_loop.find(phi); found != cross_loop.end()) return found->second;
+        if (const std::unordered_map<const IR::Inst *, bool>::iterator found = cross_loop.find(phi); found != cross_loop.end()) return found->second;
         const bool result = [&] {
-            const auto owner = phi_blocks.find(phi);
+            const InstBlockMap::iterator owner = phi_blocks.find(phi);
             if (owner == phi_blocks.end()) return true;
             if (loop_headers.contains(owner->second)) return true;
-            const auto loop = blocks.at(owner->second).loop;
+            const size_t loop = blocks.at(owner->second).loop;
             for (size_t i = 0; i < phi->NumArgs(); ++i)
             {
-                const auto source = blocks.find(phi->PhiBlock(i));
+                const BlockInfoMap::iterator source = blocks.find(phi->PhiBlock(i));
                 if (source == blocks.end() || source->second.loop != loop) return true;
             }
             return false;
@@ -63,17 +63,17 @@ public:
         if (!definitions_ready)
         {
             definitions_ready = true;
-            for (const auto & node : program.syntax_list)
+            for (const IR::AbstractSyntaxNode & node : program.syntax_list)
             {
                 if (node.type != IR::AbstractSyntaxNode::Type::Block) continue;
-                for (const auto & inst : node.data.block->Instructions())
+                for (const IR::Inst & inst : node.data.block->Instructions())
                     definitions.emplace(&inst, node.data.block);
             }
         }
-        const auto definition = definitions.find(value.Inst());
-        const auto current = blocks.find(use);
+        const InstBlockMap::iterator definition = definitions.find(value.Inst());
+        const BlockInfoMap::iterator current = blocks.find(use);
         if (definition == definitions.end() || current == blocks.end()) return false;
-        const auto & source = blocks.at(definition->second);
+        const BlockInfo & source = blocks.at(definition->second);
         if (source.order > current->second.order) return false;
         // A lexical ancestor scope executed before this block dominates it.
         // A definition inside a finished loop is deliberately not assumed to do so.
@@ -96,9 +96,9 @@ public:
             return std::nullopt;
         }
         PrepareFacts();
-        if (const auto it = facts.find(Key(condition.Inst())); it != facts.end())
+        if (const std::unordered_map<ConditionKey, Fact, ConditionHash>::iterator it = facts.find(Key(condition.Inst())); it != facts.end())
         {
-            if (it->second < 2) return (it->second != 0) != negated;
+            return it->second.truth != negated;
         }
         return std::nullopt;
     }
@@ -109,8 +109,8 @@ public:
     {
         PrepareFacts();
         return std::ranges::any_of(facts, [](const auto& fact) {
-            const auto& [key, truth] = fact;
-            return truth == 2 && key.opcode != IR::Opcode::Void &&
+            const auto& [key, state] = fact;
+            return state.contradictory && key.opcode != IR::Opcode::Void &&
                    key.lhs.kind != 0 && key.rhs.kind != 0;
         });
     }
@@ -118,9 +118,9 @@ public:
     bool IncomingPossible(const IR::Inst * phi, size_t index)
     {
         PrepareFacts();
-        const auto owner = phi_blocks.find(phi);
-        const auto current = blocks.find(use);
-        const auto source = blocks.find(phi->PhiBlock(index));
+        const InstBlockMap::iterator owner = phi_blocks.find(phi);
+        const BlockInfoMap::iterator current = blocks.find(use);
+        const BlockInfoMap::iterator source = blocks.find(phi->PhiBlock(index));
         if (owner == phi_blocks.end() || current == blocks.end() || source == blocks.end() ||
             loop_headers.contains(owner->second) ||
             blocks.at(owner->second).loop != current->second.loop ||
@@ -131,11 +131,16 @@ public:
             return true;
         }
         const Edge edge{phi->PhiBlock(index), owner->second};
-        if (const auto it = possible.find(edge); it != possible.end()) return it->second;
+        if (const std::unordered_map<Edge, bool, EdgeHash>::iterator it = possible.find(edge); it != possible.end()) return it->second;
         bool result = true;
+        // Stop at the lowest common enclosing scope of source and use (parents always have
+        // smaller indices). Shared ancestor scopes were already entered on the path to use.
+        size_t common = current->second.scope;
         for (size_t scope = source->second.scope; scope != 0; scope = scopes[scope].parent)
         {
-            if (const auto truth = Truth(scopes[scope].condition); truth && *truth != scopes[scope].truth)
+            while (common > scope) common = scopes[common].parent;
+            if (common == scope) break;
+            if (const std::optional<bool> truth = Truth(scopes[scope].condition); truth && *truth != scopes[scope].truth)
             {
                 result = false;
                 break;
@@ -143,12 +148,12 @@ public:
         }
         if (result)
         {
-            if (const auto it = branches.find(edge.from); it != branches.end())
+            if (const BranchMap::iterator it = branches.find(edge.from); it != branches.end())
             {
-                const auto & branch = it->second;
+                const Branch & branch = it->second;
                 if (branch.yes != branch.no && (edge.to == branch.yes || edge.to == branch.no))
                 {
-                    if (const auto truth = Truth(branch.condition))
+                    if (const std::optional<bool> truth = Truth(branch.condition))
                     {
                         result = *truth == (edge.to == branch.yes);
                     }
@@ -157,6 +162,34 @@ public:
         }
         possible.emplace(edge, result);
         return result;
+    }
+
+    // `phi` receives `inner` over its edge `index`, and `inner` is a phi of that
+    // edge's source block. The branch taken on that edge can rule out an edge of
+    // `inner` that needs the opposite outcome of the same predicate, as in
+    // `if (c) r = h; if (!c) r = h;` where r holds unrelated data otherwise.
+    // Both branches run in the same loop iteration, so they read the same value.
+    bool IncomingPossibleThrough(const IR::Inst * phi, size_t index, const IR::Inst * inner, size_t inner_index)
+    {
+        if (!prepared) Prepare();
+        const InstBlockMap::iterator owner = phi_blocks.find(phi);
+        const InstBlockMap::iterator inner_owner = phi_blocks.find(inner);
+        if (owner == phi_blocks.end() || inner_owner == phi_blocks.end()) return true;
+        const IR::Block * const target = owner->second;
+        const IR::Block * const middle = phi->PhiBlock(index);
+        const IR::Block * const source = inner->PhiBlock(inner_index);
+        if (inner_owner->second != middle || loop_headers.contains(target) || loop_headers.contains(middle))
+            return true;
+        const BlockInfoMap::iterator to = blocks.find(target);
+        const BlockInfoMap::iterator via = blocks.find(middle);
+        const BlockInfoMap::iterator from = blocks.find(source);
+        if (to == blocks.end() || via == blocks.end() || from == blocks.end() ||
+            to->second.loop != via->second.loop || from->second.loop != via->second.loop)
+            return true;
+        const std::optional<std::pair<ConditionKey, bool>> later = EdgeCondition(middle, target);
+        const std::optional<std::pair<ConditionKey, bool>> earlier = EdgeCondition(source, middle);
+        if (!later || !earlier || !(later->first == earlier->first)) return true;
+        return later->second == earlier->second;
     }
 
 private:
@@ -209,9 +242,9 @@ private:
         size_t operator()(const ConditionKey & key) const
         {
             size_t hash = static_cast<size_t>(key.opcode);
-            for (const auto & operand : {key.lhs, key.rhs})
+            for (const OperandKey & operand : {key.lhs, key.rhs})
             {
-                for (const auto part : {operand.value, operand.offset, uintptr_t{operand.kind}})
+                for (const uintptr_t part : {operand.value, operand.offset, uintptr_t{operand.kind}})
                     hash ^= part + 0x9e3779b9U + (hash << 6) + (hash >> 2);
             }
             return hash;
@@ -222,7 +255,7 @@ private:
     {
         value = value.Resolve();
         if (value.IsImmediate()) return {value.U32(), 0, 1};
-        const auto * inst = value.Inst();
+        const IR::Inst * inst = value.Inst();
         if (inst->GetOpcode() == IR::Opcode::GetCbufU32 &&
             inst->Arg(0).IsImmediate() && inst->Arg(1).IsImmediate())
             return {inst->Arg(0).U32(), inst->Arg(1).U32(), 2};
@@ -233,7 +266,7 @@ private:
     // recognizes re-emitted integer predicates without a whole-shader CSE pass.
     static ConditionKey Key(const IR::Inst * inst)
     {
-        auto opcode = inst->GetOpcode();
+        IR::Opcode opcode = inst->GetOpcode();
         switch (opcode)
         {
         case IR::Opcode::IEqual:
@@ -250,8 +283,8 @@ private:
         default:
             return {IR::Opcode::Void, {reinterpret_cast<uintptr_t>(inst), 0, 0}, {}};
         }
-        auto lhs = Operand(inst->Arg(0));
-        auto rhs = Operand(inst->Arg(1));
+        OperandKey lhs = Operand(inst->Arg(0));
+        OperandKey rhs = Operand(inst->Arg(1));
         switch (opcode)
         {
         case IR::Opcode::INotEqual: opcode = IR::Opcode::IEqual; break;
@@ -276,35 +309,53 @@ private:
     }
 
     // Prove identical boolean inputs without rewriting SSA or consulting facts
-    // from the use block. Cycles, undefined and distinct inputs stay opaque.
-    static IR::Value TrivialPredicatePhi(IR::Value value,
-        std::unordered_map<const IR::Inst*, IR::Value>& cache, unsigned depth = 0)
+    // from the use block. A cycle of U1 phis (for example a structured goto
+    // flag carried untouched through an inner loop) is invariant when every
+    // external edge delivers the same single value and no edge is undefined.
+    static IR::Value TrivialPredicatePhi(IR::Value value)
     {
         value = value.Resolve();
-        const auto* inst = value.TryInstRecursive();
-        if (!inst) return value;
-        if (inst->GetOpcode() == IR::Opcode::UndefU1) return {};
-        if (inst->GetOpcode() != IR::Opcode::Phi) return value;
-        if (value.Type() != IR::Type::U1 || depth >= 64) return {};
-        if (!cache.emplace(inst, IR::Value{}).second) return cache.at(inst);
+        const IR::Inst* root = value.TryInstRecursive();
+        if (!root || root->GetOpcode() != IR::Opcode::Phi || value.Type() != IR::Type::U1)
+            return value;
+        static constexpr size_t MAX_VISITED = 64;
+        std::unordered_set<const IR::Inst*> visited;
+        std::vector<const IR::Inst*> work{root};
+        visited.insert(root);
         IR::Value same;
-        for (size_t index = 0; index < inst->NumArgs(); ++index) {
-            const auto input = TrivialPredicatePhi(inst->Arg(index), cache, depth + 1);
-            if (input.IsEmpty() || (!same.IsEmpty() && same != input)) return {};
-            same = input;
+        while (!work.empty())
+        {
+            const IR::Inst* phi = work.back();
+            work.pop_back();
+            for (size_t index = 0; index < phi->NumArgs(); ++index)
+            {
+                const IR::Value arg = phi->Arg(index).Resolve();
+                const IR::Inst* inst = arg.TryInstRecursive();
+                if (inst && inst->GetOpcode() == IR::Opcode::UndefU1) return {};
+                if (inst && inst->GetOpcode() == IR::Opcode::Phi)
+                {
+                    if (arg.Type() != IR::Type::U1) return {};
+                    if (visited.insert(inst).second)
+                    {
+                        if (visited.size() > MAX_VISITED) return {};
+                        work.push_back(inst);
+                    }
+                    continue;
+                }
+                if (!same.IsEmpty() && same != arg) return {};
+                same = arg;
+            }
         }
-        cache[inst] = same;
         return same;
     }
 
     static std::pair<IR::Value, bool> Normalize(IR::Value value)
     {
         bool negated{};
-        while (const auto * inst = value.TryInstRecursive())
+        while (const IR::Inst * inst = value.TryInstRecursive())
         {
             if (inst->GetOpcode() == IR::Opcode::Phi) {
-                std::unordered_map<const IR::Inst*, IR::Value> cache;
-                const auto input = TrivialPredicatePhi(value, cache);
+                const IR::Value input = TrivialPredicatePhi(value);
                 if (input.IsEmpty()) break;
                 value = input;
                 continue;
@@ -314,7 +365,7 @@ private:
                 IR::Value constant = inst->Arg(0).Resolve();
                 IR::Value operand = inst->Arg(1).Resolve();
                 if (!constant.IsImmediate()) std::swap(constant, operand);
-                const auto * select = operand.TryInstRecursive();
+                const IR::Inst * select = operand.TryInstRecursive();
                 if (!constant.IsImmediate() || !select || select->GetOpcode() != IR::Opcode::SelectU32 ||
                     !select->Arg(1).IsImmediate() || !select->Arg(2).IsImmediate()) break;
                 const bool equal = inst->GetOpcode() == IR::Opcode::IEqual;
@@ -336,7 +387,7 @@ private:
             value = inst->Arg(0);
         }
         value = value.Resolve();
-        if (const auto * inst = value.TryInstRecursive())
+        if (const IR::Inst * inst = value.TryInstRecursive())
         {
             switch (inst->GetOpcode())
             {
@@ -353,20 +404,40 @@ private:
         return {value, negated};
     }
 
+    // The normalized predicate of a two-way branch and its value on edge from -> to.
+    std::optional<std::pair<ConditionKey, bool>> EdgeCondition(const IR::Block * from, const IR::Block * to)
+    {
+        const BranchMap::iterator it = branches.find(from);
+        if (it == branches.end()) return std::nullopt;
+        const Branch & branch = it->second;
+        if (branch.yes == branch.no || (to != branch.yes && to != branch.no)) return std::nullopt;
+        const auto [condition, negated] = Normalize(branch.condition);
+        if (condition.IsImmediate()) return std::nullopt;
+        return std::pair{Key(condition.Inst()), (to == branch.yes) != negated};
+    }
+
+    struct Fact
+    {
+        bool truth{};
+        bool contradictory{};
+    };
+
     void PrepareFacts()
     {
         if (facts_ready) return;
         if (!prepared) Prepare();
         facts_ready = true;
-        const auto block = blocks.find(use);
+        const BlockInfoMap::iterator block = blocks.find(use);
         if (block == blocks.end()) return;
+        // Walk from innermost to outermost scope. Keep the innermost scope's truth so
+        // sibling predicates still resolve even when an outer scope contradicts it.
         for (size_t scope = block->second.scope; scope != 0; scope = scopes[scope].parent)
         {
             const auto [condition, negated] = Normalize(scopes[scope].condition);
             if (condition.IsImmediate()) continue;
-            const unsigned truth = scopes[scope].truth != negated;
-            const auto [it, inserted] = facts.emplace(Key(condition.Inst()), truth);
-            if (!inserted && it->second != truth) it->second = 2; // Contradictory/unreachable path.
+            const bool truth = scopes[scope].truth != negated;
+            const auto [it, inserted] = facts.emplace(Key(condition.Inst()), Fact{truth, false});
+            if (!inserted && it->second.truth != truth) it->second.contradictory = true;
         }
     }
 
@@ -379,7 +450,7 @@ private:
         std::vector<size_t> if_scopes;
         std::vector<BlockInfo> loops;
         const IR::Block * previous{};
-        for (const auto & node : program.syntax_list)
+        for (const IR::AbstractSyntaxNode & node : program.syntax_list)
         {
             using Type = IR::AbstractSyntaxNode::Type;
             switch (node.type)
@@ -387,7 +458,7 @@ private:
             case Type::Block:
                 previous = node.data.block;
                 blocks.emplace(previous, BlockInfo{scope, loop, blocks.size()});
-                for (const auto & inst : previous->Instructions())
+                for (const IR::Inst & inst : previous->Instructions())
                 {
                     if (inst.GetOpcode() == IR::Opcode::Phi)
                         phi_blocks.emplace(&inst, previous);
@@ -439,13 +510,16 @@ private:
     bool prepared{}, facts_ready{}, definitions_ready{};
     std::vector<Scope> scopes;
     std::vector<size_t> loop_parents;
-    std::unordered_map<const IR::Inst *, const IR::Block *> definitions;
-    std::unordered_map<const IR::Block *, BlockInfo> blocks;
-    std::unordered_map<const IR::Inst *, const IR::Block *> phi_blocks;
-    std::unordered_map<const IR::Block *, Branch> branches;
+    using InstBlockMap = std::unordered_map<const IR::Inst *, const IR::Block *>;
+    using BlockInfoMap = std::unordered_map<const IR::Block *, BlockInfo>;
+    using BranchMap = std::unordered_map<const IR::Block *, Branch>;
+    InstBlockMap definitions;
+    BlockInfoMap blocks;
+    InstBlockMap phi_blocks;
+    BranchMap branches;
     std::unordered_set<const IR::Block *> loop_headers;
     std::unordered_map<const IR::Inst *, bool> cross_loop;
-    std::unordered_map<ConditionKey, unsigned, ConditionHash> facts;
+    std::unordered_map<ConditionKey, Fact, ConditionHash> facts;
     std::unordered_map<Edge, bool, EdgeHash> possible;
 };
 

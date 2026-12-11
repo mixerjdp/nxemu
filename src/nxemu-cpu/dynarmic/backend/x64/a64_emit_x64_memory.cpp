@@ -31,7 +31,7 @@ void A64EmitX64::GenMemory128Accessors() {
     code.align();
     memory_read_128 = code.getCurr<void (*)()>();
 #ifdef _WIN32
-    Devirtualize<&A64::UserCallbacks::MemoryRead128>(conf.callbacks).EmitCallWithReturnPointer(code, [&](Xbyak::Reg64 return_value_ptr, [[maybe_unused]] RegList args) {
+    CoreCallback<&A64::UserCallbacks::MemoryRead128>().EmitCallWithReturnPointer(code, [&](Xbyak::Reg64 return_value_ptr, [[maybe_unused]] RegList args) {
         code.mov(code.ABI_PARAM3, code.ABI_PARAM2);
         code.sub(rsp, 8 + 16 + ABI_SHADOW_SPACE);
         code.lea(return_value_ptr, ptr[rsp + ABI_SHADOW_SPACE]);
@@ -40,7 +40,7 @@ void A64EmitX64::GenMemory128Accessors() {
     code.add(rsp, 8 + 16 + ABI_SHADOW_SPACE);
 #else
     code.sub(rsp, 8);
-    Devirtualize<&A64::UserCallbacks::MemoryRead128>(conf.callbacks).EmitCall(code);
+    CoreCallback<&A64::UserCallbacks::MemoryRead128>().EmitCall(code);
     if (code.HasHostFeature(HostFeature::SSE41)) {
         code.movq(xmm1, code.ABI_RETURN);
         code.pinsrq(xmm1, code.ABI_RETURN2, 1);
@@ -60,7 +60,7 @@ void A64EmitX64::GenMemory128Accessors() {
     code.sub(rsp, 8 + 16 + ABI_SHADOW_SPACE);
     code.lea(code.ABI_PARAM3, ptr[rsp + ABI_SHADOW_SPACE]);
     code.movaps(xword[code.ABI_PARAM3], xmm1);
-    Devirtualize<&A64::UserCallbacks::MemoryWrite128>(conf.callbacks).EmitCall(code);
+    CoreCallback<&A64::UserCallbacks::MemoryWrite128>().EmitCall(code);
     code.add(rsp, 8 + 16 + ABI_SHADOW_SPACE);
 #else
     code.sub(rsp, 8);
@@ -72,7 +72,7 @@ void A64EmitX64::GenMemory128Accessors() {
         code.punpckhqdq(xmm1, xmm1);
         code.movq(code.ABI_PARAM4, xmm1);
     }
-    Devirtualize<&A64::UserCallbacks::MemoryWrite128>(conf.callbacks).EmitCall(code);
+    CoreCallback<&A64::UserCallbacks::MemoryWrite128>().EmitCall(code);
     code.add(rsp, 8);
 #endif
     code.ret();
@@ -86,7 +86,7 @@ void A64EmitX64::GenMemory128Accessors() {
     code.lea(code.ABI_PARAM4, ptr[rsp + ABI_SHADOW_SPACE + 16]);
     code.movaps(xword[code.ABI_PARAM3], xmm1);
     code.movaps(xword[code.ABI_PARAM4], xmm2);
-    Devirtualize<&A64::UserCallbacks::MemoryWriteExclusive128>(conf.callbacks).EmitCall(code);
+    CoreCallback<&A64::UserCallbacks::MemoryWriteExclusive128>().EmitCall(code);
     code.add(rsp, 8 + 32 + ABI_SHADOW_SPACE);
 #else
     code.sub(rsp, 8);
@@ -103,32 +103,60 @@ void A64EmitX64::GenMemory128Accessors() {
         code.punpckhqdq(xmm2, xmm2);
         code.movq(code.ABI_PARAM6, xmm2);
     }
-    Devirtualize<&A64::UserCallbacks::MemoryWriteExclusive128>(conf.callbacks).EmitCall(code);
+    CoreCallback<&A64::UserCallbacks::MemoryWriteExclusive128>().EmitCall(code);
     code.add(rsp, 8);
 #endif
     code.ret();
     PerfMapRegister(memory_exclusive_write_128, code.getCurr(), "a64_memory_exclusive_write_128");
 }
 
+void A64EmitX64::GenWriteMarkThunks() {
+    if (!conf.write_track_map || (conf.test_variant & 16384) != 0) {
+        return;
+    }
+    const bool low = WriteTrackMapIsLow(conf);
+    const u32 low_base = low ? static_cast<u32>(reinterpret_cast<u64>(conf.write_track_map)) : 0;
+    for (int page_idx = 0; page_idx < 16; ++page_idx) {
+        if (page_idx == rsp.getIdx()) {
+            continue;
+        }
+        const Xbyak::Reg64 page{page_idx};
+        if (low) {
+            code.write_mark_thunks[page_idx][BlockOfCode::NoMapRegister] = code.getCurr();
+            EmitWriteMark(code, page, std::nullopt, low_base, conf.write_track_l2_offset, conf.write_track_l1_offset);
+            code.ret();
+            continue;
+        }
+        for (int map_idx = 0; map_idx < 16; ++map_idx) {
+            if (map_idx == page_idx || map_idx == rsp.getIdx()) {
+                continue;
+            }
+            code.write_mark_thunks[page_idx][map_idx] = code.getCurr();
+            EmitWriteMark(code, page, Xbyak::Reg64{map_idx}, 0, conf.write_track_l2_offset, conf.write_track_l1_offset);
+            code.ret();
+        }
+    }
+}
+
 void A64EmitX64::GenFastmemFallbacks() {
     const std::initializer_list<int> idxes{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
     const std::array<std::pair<size_t, ArgCallback>, 4> read_callbacks{{
-        {8, Devirtualize<&A64::UserCallbacks::MemoryRead8>(conf.callbacks)},
-        {16, Devirtualize<&A64::UserCallbacks::MemoryRead16>(conf.callbacks)},
-        {32, Devirtualize<&A64::UserCallbacks::MemoryRead32>(conf.callbacks)},
-        {64, Devirtualize<&A64::UserCallbacks::MemoryRead64>(conf.callbacks)},
+        {8, CoreCallback<&A64::UserCallbacks::MemoryRead8>()},
+        {16, CoreCallback<&A64::UserCallbacks::MemoryRead16>()},
+        {32, CoreCallback<&A64::UserCallbacks::MemoryRead32>()},
+        {64, CoreCallback<&A64::UserCallbacks::MemoryRead64>()},
     }};
     const std::array<std::pair<size_t, ArgCallback>, 4> write_callbacks{{
-        {8, Devirtualize<&A64::UserCallbacks::MemoryWrite8>(conf.callbacks)},
-        {16, Devirtualize<&A64::UserCallbacks::MemoryWrite16>(conf.callbacks)},
-        {32, Devirtualize<&A64::UserCallbacks::MemoryWrite32>(conf.callbacks)},
-        {64, Devirtualize<&A64::UserCallbacks::MemoryWrite64>(conf.callbacks)},
+        {8, CoreCallback<&A64::UserCallbacks::MemoryWrite8>()},
+        {16, CoreCallback<&A64::UserCallbacks::MemoryWrite16>()},
+        {32, CoreCallback<&A64::UserCallbacks::MemoryWrite32>()},
+        {64, CoreCallback<&A64::UserCallbacks::MemoryWrite64>()},
     }};
     const std::array<std::pair<size_t, ArgCallback>, 4> exclusive_write_callbacks{{
-        {8, Devirtualize<&A64::UserCallbacks::MemoryWriteExclusive8>(conf.callbacks)},
-        {16, Devirtualize<&A64::UserCallbacks::MemoryWriteExclusive16>(conf.callbacks)},
-        {32, Devirtualize<&A64::UserCallbacks::MemoryWriteExclusive32>(conf.callbacks)},
-        {64, Devirtualize<&A64::UserCallbacks::MemoryWriteExclusive64>(conf.callbacks)},
+        {8, CoreCallback<&A64::UserCallbacks::MemoryWriteExclusive8>()},
+        {16, CoreCallback<&A64::UserCallbacks::MemoryWriteExclusive16>()},
+        {32, CoreCallback<&A64::UserCallbacks::MemoryWriteExclusive32>()},
+        {64, CoreCallback<&A64::UserCallbacks::MemoryWriteExclusive64>()},
     }};
 
     for (bool ordered : {false, true}) {
@@ -193,6 +221,29 @@ void A64EmitX64::GenFastmemFallbacks() {
                 ABI_PopCallerSaveRegistersAndAdjustStackExcept(code, HostLoc::RAX);
                 code.ret();
                 PerfMapRegister(exclusive_write_fallbacks[std::make_tuple(ordered, 128, vaddr_idx, value_idx)], code.getCurr(), "a64_exclusive_write_fallback_128");
+
+                // 32 and 64-bit reads into XMM value_idx (vector loads, movd/movq). Ordered loads
+                // stay on the GPR path, so they have none.
+                for (const auto& [bitsize, callback] : read_callbacks) {
+                    if (ordered || (bitsize != 32 && bitsize != 64)) {
+                        continue;
+                    }
+                    code.align();
+                    read_fallbacks_xmm[std::make_tuple(ordered, bitsize, vaddr_idx, value_idx)] = code.getCurr<void (*)()>();
+                    ABI_PushCallerSaveRegistersAndAdjustStackExcept(code, HostLocXmmIdx(value_idx));
+                    if (vaddr_idx != code.ABI_PARAM2.getIdx()) {
+                        code.mov(code.ABI_PARAM2, Xbyak::Reg64{vaddr_idx});
+                    }
+                    callback.EmitCall(code);
+                    if (bitsize == 32) {
+                        code.movd(Xbyak::Xmm{value_idx}, code.ABI_RETURN.cvt32());
+                    } else {
+                        code.movq(Xbyak::Xmm{value_idx}, code.ABI_RETURN);
+                    }
+                    ABI_PopCallerSaveRegistersAndAdjustStackExcept(code, HostLocXmmIdx(value_idx));
+                    code.ret();
+                    PerfMapRegister(read_fallbacks_xmm[std::make_tuple(ordered, bitsize, vaddr_idx, value_idx)], code.getCurr(), fmt::format("a64_read_fallback_xmm_{}", bitsize));
+                }
 
                 if (value_idx == 4 || value_idx == 15) {
                     continue;

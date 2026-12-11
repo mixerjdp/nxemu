@@ -29,9 +29,9 @@ enum class MemoryUsage {
 
 template <typename F>
 void ForEachDeviceLocalHostVisibleHeap(const Device& device, F&& f) {
-    auto memory_props = device.GetPhysical().GetMemoryProperties().memoryProperties;
+    VkPhysicalDeviceMemoryProperties memory_props = device.GetPhysical().GetMemoryProperties().memoryProperties;
     for (size_t i = 0; i < memory_props.memoryTypeCount; i++) {
-        auto& memory_type = memory_props.memoryTypes[i];
+        VkMemoryType& memory_type = memory_props.memoryTypes[i];
         if ((memory_type.propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
             (memory_type.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
             f(memory_type.heapIndex, memory_props.memoryHeaps[memory_type.heapIndex]);
@@ -103,6 +103,9 @@ public:
 
     vk::Buffer CreateBuffer(const VkBufferCreateInfo& ci, MemoryUsage usage) const;
 
+    /// CreateBuffer, but a null buffer instead of an exception when there is no memory for it.
+    vk::Buffer TryCreateBuffer(const VkBufferCreateInfo& ci, MemoryUsage usage) const;
+
     /**
      * Commits a memory with the specified requirements.
      *
@@ -117,6 +120,10 @@ public:
     MemoryCommit Commit(const vk::Buffer& buffer, MemoryUsage usage);
 
 private:
+    /// CreateBuffer's body; the buffer is left null when the result is an error.
+    VkResult AllocateBuffer(const VkBufferCreateInfo& ci, MemoryUsage usage,
+                            vk::Buffer& buffer) const;
+
     /// Tries to allocate a chunk of memory.
     bool TryAllocMemory(VkMemoryPropertyFlags flags, u32 type_mask, u64 size);
 

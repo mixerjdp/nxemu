@@ -1,10 +1,16 @@
 #include "core_settings.h"
+#include "accuracy_settings.h"
 #include "identifiers.h"
 #include "settings.h"
+#include <common/file.h>
+#include <filesystem>
 #include <common/json.h>
 #include <common/path.h>
 #include <cstring>
 #include <iterator>
+#include <memory>
+#include <yuzu_common/fs/fs_util.h>
+#include <yuzu_common/fs/path_util.h>
 #include <yuzu_common/yuzu_assert.h>
 
 namespace
@@ -70,38 +76,45 @@ namespace
         { NXCoreSetting::AppBaseDirectory, &coreSettings.baseDir },
         { NXCoreSetting::AppDirectory, &coreSettings.appDir },
         { NXCoreSetting::ModuleDirectory, "", ModuleDirectorySettingKey, &coreSettings.moduleDir, &coreSettings.moduleDirValue, "./modules" },
+        { NXCoreSetting::GameDefaultsFile, "", "GameDefaultsFile", &coreSettings.gameDefaultsFile, "game_defaults.json" },
 #ifdef _WIN32
 #ifdef _DEBUG
         { NXCoreSetting::ModuleLoader, "modules", "loader", &coreSettings.moduleLoader, "loader\\nxemu-loader_d.dll" },
         { NXCoreSetting::ModuleCpu, "modules", "cpu", &coreSettings.moduleCpu, "cpu\\nxemu-cpu_d.dll" },
         { NXCoreSetting::ModuleVideo, "modules", "video", &coreSettings.moduleVideo, "video\\nxemu-video_d.dll" },
         { NXCoreSetting::ModuleOs, "modules", "os", &coreSettings.moduleOs, "operating_system\\nxemu-os_d.dll" },
+        { NXCoreSetting::ModuleInput, "modules", "input", &coreSettings.moduleInput, "input\\nxemu-input_d.dll" },
 #else
         { NXCoreSetting::ModuleLoader, "modules", "loader", &coreSettings.moduleLoader, "loader\\nxemu-loader.dll" },
         { NXCoreSetting::ModuleCpu, "modules", "cpu", &coreSettings.moduleCpu, "cpu\\nxemu-cpu.dll" },
         { NXCoreSetting::ModuleVideo, "modules", "video", &coreSettings.moduleVideo, "video\\nxemu-video.dll" },
         { NXCoreSetting::ModuleOs, "modules", "os", &coreSettings.moduleOs, "operating_system\\nxemu-os.dll" },
+        { NXCoreSetting::ModuleInput, "modules", "input", &coreSettings.moduleInput, "input\\nxemu-input.dll" },
 #endif
 #elif defined(__APPLE__)
         {NXCoreSetting::ModuleLoader, "modules", "loader", &coreSettings.moduleLoader, "loader/libnxemu-loader.dylib"},
         {NXCoreSetting::ModuleCpu, "modules", "cpu", &coreSettings.moduleCpu, "cpu/libnxemu-cpu.dylib"},
         {NXCoreSetting::ModuleVideo, "modules", "video", &coreSettings.moduleVideo, "video/libnxemu-video.dylib"},
         {NXCoreSetting::ModuleOs, "modules", "os", &coreSettings.moduleOs, "operating_system/libnxemu-os.dylib"},
+        {NXCoreSetting::ModuleInput, "modules", "input", &coreSettings.moduleInput, "input/libnxemu-input.dylib"},
 #elif defined(ANDROID)
         {NXCoreSetting::ModuleLoader, "modules", "loader", &coreSettings.moduleLoader, "libnxemu-loader.so"},
         {NXCoreSetting::ModuleCpu, "modules", "cpu", &coreSettings.moduleCpu, "libnxemu-cpu.so"},
         {NXCoreSetting::ModuleVideo, "modules", "video", &coreSettings.moduleVideo, "libnxemu-video.so"},
         {NXCoreSetting::ModuleOs, "modules", "os", &coreSettings.moduleOs, "libnxemu-os.so"},
+        {NXCoreSetting::ModuleInput, "modules", "input", &coreSettings.moduleInput, "libnxemu-input.so"},
 #elif !defined(NDEBUG)
         {NXCoreSetting::ModuleLoader, "modules", "loader", &coreSettings.moduleLoader, "loader/libnxemu-loader_d.so"},
         {NXCoreSetting::ModuleCpu, "modules", "cpu", &coreSettings.moduleCpu, "cpu/libnxemu-cpu_d.so"},
         {NXCoreSetting::ModuleVideo, "modules", "video", &coreSettings.moduleVideo, "video/libnxemu-video_d.so"},
         {NXCoreSetting::ModuleOs, "modules", "os", &coreSettings.moduleOs, "operating_system/libnxemu-os_d.so"},
+        {NXCoreSetting::ModuleInput, "modules", "input", &coreSettings.moduleInput, "input/libnxemu-input_d.so"},
 #else
         {NXCoreSetting::ModuleLoader, "modules", "loader", &coreSettings.moduleLoader, "loader/libnxemu-loader.so"},
         {NXCoreSetting::ModuleCpu, "modules", "cpu", &coreSettings.moduleCpu, "cpu/libnxemu-cpu.so"},
         {NXCoreSetting::ModuleVideo, "modules", "video", &coreSettings.moduleVideo, "video/libnxemu-video.so"},
         {NXCoreSetting::ModuleOs, "modules", "os", &coreSettings.moduleOs, "operating_system/libnxemu-os.so"},
+        {NXCoreSetting::ModuleInput, "modules", "input", &coreSettings.moduleInput, "input/libnxemu-input.so"},
 #endif
         { NXCoreSetting::DebugSettingsEnabled, "", "DebugSettingsEnabled", &coreSettings.debugSettingsEnabled, false },
         { NXCoreSetting::ShowLogConsole, "", "ShowLogConsole", &coreSettings.ShowLogConsole, false, true },
@@ -125,6 +138,38 @@ namespace
         { NXCoreSetting::GpuFileRedirectDir, "", nullptr, &coreSettings.gpuFileRedirectDir, "" },
         { NXCoreSetting::SystemLanguageIndex, "", "ConsoleLanguage", &coreSettings.languageIndex, LanguageEnglishAmerican, LanguageNames, static_cast<int32_t>(std::size(LanguageNames)) },
     };
+
+    JsonValue LoadGameDefaults()
+    {
+        const std::filesystem::path setting(Common::FS::ToU8String(coreSettings.gameDefaultsFile));
+#if defined(ANDROID)
+        // The app copies it out of its assets into its storage
+        const std::filesystem::path bases[] = {Common::FS::GetYuzuPath(Common::FS::YuzuPath::YuzuDir)};
+#else
+        const std::filesystem::path exeDir = Common::FS::GetExeDirectory();
+        const std::filesystem::path macBundleResources = exeDir.parent_path() / "Resources";
+        const std::filesystem::path bases[] = {exeDir, macBundleResources};
+#endif
+        for (const std::filesystem::path & base : bases)
+        {
+            const std::filesystem::path path = (base / setting).lexically_normal();
+            std::error_code error;
+            File file;
+            if (!std::filesystem::is_regular_file(path, error) || !file.Open(Common::FS::PathToUTF8String(path).c_str(), IFile::modeRead))
+            {
+                continue;
+            }
+            uint32_t fileLen = (uint32_t)file.GetLength();
+            std::unique_ptr<char[]> data = std::make_unique<char[]>(fileLen + 1);
+            JsonReader reader;
+            JsonValue root;
+            if (file.Read(data.get(), fileLen) == fileLen && reader.Parse(data.get(), data.get() + fileLen, root) && root.isObject())
+            {
+                return root;
+            }
+        }
+        return JsonValue();
+    }
 
     void ApplyDefault(const CoreSetting & setting)
     {
@@ -267,6 +312,8 @@ void SetupCoreSetting()
             ApplyDefault(setting);
         }
     }
+    settingsStore.SetTitleDefaults(LoadGameDefaults());
+    SetupAccuracySettings();
 }
 
 void SaveCoreSetting(void)
@@ -356,6 +403,7 @@ void SaveCoreSetting(void)
     }
 
     settingsStore.SetSettings("Core", json);
+    SaveAccuracySettings();
     settingsStore.Save();
 }
 
@@ -496,6 +544,10 @@ void CoreSettingChanged(const char * setting, void* /*userData*/)
     {
         settingsStore.SetDebugSettingsEnabled(coreSettings.debugSettingsEnabled);
         settingsStore.NotifyDebugSettings();
+    }
+    if (strcmp(setting, NXCoreSetting::GameDefaultsFile) == 0)
+    {
+        settingsStore.SetTitleDefaults(LoadGameDefaults());
     }
 }
 

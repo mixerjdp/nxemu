@@ -49,7 +49,6 @@ add_library(yuzu_common STATIC
     host_memory.h
     nce_direct_map.cpp
     nce_direct_map.h
-    input.h
     intrusive_red_black_tree.h
     literals.h
     logging/backend.cpp
@@ -77,6 +76,7 @@ add_library(yuzu_common STATIC
     quaternion.h
     range_map.h
     range_mutex.h
+    recursive_mutex.h
     range_sets.h
     range_sets.inc
     reader_writer_queue.h
@@ -92,6 +92,7 @@ add_library(yuzu_common STATIC
     socket_types.h
     spin_lock.cpp
     spin_lock.h
+    spin_then_block_mutex.h
     stb.cpp
     stb.h
     steady_clock.cpp
@@ -111,6 +112,7 @@ add_library(yuzu_common STATIC
     tree.h
     typed_address.h
     unique_function.h
+    random_seed.h
     uuid.cpp
     uuid.h
     vector_math.h
@@ -142,7 +144,7 @@ if (NOT WIN32)
 endif()
 
 if(ANDROID)
-    option(NXEMU_ENABLE_ANDROID_ADPF "Enable Android Vulkan worker performance hints" ON)
+    option(NXEMU_ENABLE_ANDROID_ADPF "Enable Android GPU and Vulkan worker performance hints" ON)
     if(NXEMU_ENABLE_ANDROID_ADPF)
         target_compile_definitions(yuzu_common PRIVATE NXEMU_ENABLE_ANDROID_ADPF=1)
     endif()

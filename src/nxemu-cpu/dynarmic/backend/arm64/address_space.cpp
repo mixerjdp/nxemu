@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: 0BSD
  */
 
+#include <algorithm>
+
 #include "dynarmic/backend/arm64/a64_address_space.h"
 #include "dynarmic/backend/arm64/a64_jitstate.h"
 #include "dynarmic/backend/arm64/abi.h"
@@ -12,6 +14,7 @@
 #include "dynarmic/common/cast_util.h"
 #include "dynarmic/common/fp/fpcr.h"
 #include "dynarmic/interface/exclusive_monitor.h"
+#include <cstdlib>
 #include <mcl/scope_exit.hpp>
 
 namespace Dynarmic::Backend::Arm64 {
@@ -63,9 +66,22 @@ CodePtr AddressSpace::GetOrEmit(IR::LocationDescriptor descriptor) {
 
     NotifyCompilation(true);
     SCOPE_EXIT { NotifyCompilation(false); };
-    IR::Block ir_block = GenerateIR(descriptor);
-    const EmittedBlockInfo block_info = Emit(std::move(ir_block));
-    return block_info.entry_point;
+    try {
+        return Emit(GenerateIR(descriptor)).entry_point;
+    } catch (const CodeBufferExhausted&) {
+        // Failed emission has not published any block. Re-enable write protection,
+        // discard partial code and regenerate the IR before trying an empty cache.
+        ProtectCodeMemory();
+        ClearCache();
+        try {
+            return Emit(GenerateIR(descriptor)).entry_point;
+        } catch (const CodeBufferExhausted&) {
+            ProtectCodeMemory();
+            // Do not unwind a C++ exception through an executing JIT frame.
+            ASSERT_MSG(false, "Single ARM64 block exceeds the code cache capacity");
+            std::abort();
+        }
+    }
 }
 
 CodePtr AddressSpace::GetOrEmitWhileRunning(IR::LocationDescriptor descriptor, StackLayout& stack_layout) {
@@ -103,10 +119,10 @@ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescri
 
 void AddressSpace::ClearCache() {
     cache_generation++;
-    block_entries.clear();
+    block_entries = {};
     reverse_block_entries.clear();
-    block_infos.clear();
-    block_references.clear();
+    block_infos = {};
+    block_references = {};
     code.set_offset(prelude_info.end_of_prelude);
 }
 
@@ -121,7 +137,8 @@ EmittedBlockInfo AddressSpace::Emit(IR::Block block) {
 
     UnprotectCodeMemory();
 
-    EmittedBlockInfo block_info = EmitArm64(code, std::move(block), GetEmitConfig(), fastmem_manager);
+    EmittedBlockInfo block_info = EmitArm64(code, std::move(block), GetEmitConfig(), fastmem_manager, GetRemainingSize());
+    block_info.fastmem_patch_info.shrink_to_fit();
 
     ASSERT(block_entries.insert({block.Location(), block_info.entry_point}).second);
     ASSERT(reverse_block_entries.insert({block_info.entry_point, block.Location()}).second);
@@ -335,15 +352,18 @@ FakeCall AddressSpace::FastmemCallback(u64 host_pc) {
             goto fail;
         }
 
-        const auto patch_entry = block_info->second.fastmem_patch_info.find(host_ptr - entry_point);
-        if (patch_entry == block_info->second.fastmem_patch_info.end()) {
+        const std::ptrdiff_t offset = host_ptr - entry_point;
+        const auto& patches = block_info->second.fastmem_patch_info;
+        const auto patch_entry = std::find_if(patches.begin(), patches.end(),
+            [offset](const FastmemPatchEntry& entry) { return entry.offset == offset; });
+        if (patch_entry == patches.end()) {
             goto fail;
         }
 
-        const auto fc = patch_entry->second.fc;
+        const auto fc = patch_entry->info.fc;
 
-        if (patch_entry->second.recompile) {
-            const auto marker = patch_entry->second.marker;
+        if (patch_entry->info.recompile) {
+            const auto marker = patch_entry->info.marker;
             fastmem_manager.MarkDoNotFastmem(marker);
             InvalidateBasicBlocks({std::get<0>(marker)});
         }

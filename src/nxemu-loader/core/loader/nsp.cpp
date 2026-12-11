@@ -35,19 +35,20 @@ AppLoader_NSP::AppLoader_NSP(FileSys::VirtualFile file_,
         secondary_loader = std::make_unique<AppLoader_DeconstructedRomDirectory>(
             nsp->GetExeFS(), false, file->GetName() == "hbl.nsp");
     } else {
-        const auto control_nca =
-            nsp->GetNCA(nsp->GetProgramTitleID(), LoaderContentRecordType::Control);
-        if (control_nca == nullptr || control_nca->GetStatus() != LoaderResultStatus::Success) {
-            return;
+        const FileSys::VirtualFile program_file =
+            nsp->GetNCAFile(nsp->GetProgramTitleID(), LoaderContentRecordType::Program);
+        if (program_file != nullptr) {
+            secondary_loader = std::make_unique<AppLoader_NCA>(program_file);
         }
 
-        std::tie(nacp_file, icon_file) = [this, &content_provider, &control_nca, &fsc] {
-            const FileSys::PatchManager pm{nsp->GetProgramTitleID(), fsc, content_provider};
-            return pm.ParseControlNCA(*control_nca);
-        }();
-
-        secondary_loader = std::make_unique<AppLoader_NCA>(
-            nsp->GetNCAFile(nsp->GetProgramTitleID(), LoaderContentRecordType::Program));
+        const std::shared_ptr<FileSys::NCA> control_nca =
+            nsp->GetNCA(nsp->GetProgramTitleID(), LoaderContentRecordType::Control);
+        if (control_nca != nullptr && control_nca->GetStatus() == LoaderResultStatus::Success) {
+            std::tie(nacp_file, icon_file) = [this, &content_provider, &control_nca, &fsc] {
+                const FileSys::PatchManager pm{nsp->GetProgramTitleID(), fsc, content_provider};
+                return pm.ParseControlNCA(*control_nca);
+            }();
+        }
     }
 }
 
@@ -66,8 +67,15 @@ LoaderFileType AppLoader_NSP::IdentifyType(const FileSys::VirtualFile & nsp_file
         }
 
         // Non-Extracted Type case
-        const auto program_id = nsp.GetProgramTitleID();
-        if (!nsp.IsExtractedType() && nsp.GetNCA(program_id, LoaderContentRecordType::Program) != nullptr && AppLoader_NCA::IdentifyType(nsp.GetNCAFile(program_id, LoaderContentRecordType::Program)) == LoaderFileType::NCA)
+        const uint64_t program_id = nsp.GetProgramTitleID();
+        const std::shared_ptr<FileSys::NCA> program_nca = nsp.GetNCA(program_id, LoaderContentRecordType::Program);
+        const bool usable_program = !nsp.IsExtractedType() && program_nca != nullptr &&
+            ((program_nca->GetStatus() == LoaderResultStatus::Success &&
+              program_nca->GetType() == FileSys::NCAContentType::Program) ||
+             (program_nca->HasRomFSSectionReadFailure() &&
+              program_nca->GetType() == FileSys::NCAContentType::Program &&
+              program_nca->GetExeFS() == nullptr));
+        if (usable_program)
         {
             return LoaderFileType::NSP;
         }
@@ -84,21 +92,28 @@ AppLoader_NSP::LoadResult AppLoader_NSP::Load(Systemloader & loader, ISystemModu
 
     if (nsp->GetStatus() != LoaderResultStatus::Success)
         return {nsp->GetStatus(), {}};
-    const auto title_id = nsp->GetProgramTitleID();
+    const uint64_t title_id = nsp->GetProgramTitleID();
 
     if (!nsp->IsExtractedType() && title_id == 0)
     {
         return {LoaderResultStatus::ErrorNSPMissingProgramNCA, {}};
     }
 
-    const auto nsp_status = nsp->GetStatus();
+    const LoaderResultStatus nsp_status = nsp->GetStatus();
     if (nsp_status != LoaderResultStatus::Success)
     {
         return {nsp_status, {}};
     }
 
-    const auto nsp_program_status = nsp->GetProgramStatus();
-    if (nsp_program_status != LoaderResultStatus::Success)
+    const LoaderResultStatus nsp_program_status = nsp->GetProgramStatus();
+    const std::shared_ptr<FileSys::NCA> program_nca = nsp->IsExtractedType() ? nullptr :
+        nsp->GetNCA(title_id, LoaderContentRecordType::Program);
+    const bool use_enabled_update_exefs =
+        nsp_program_status == LoaderResultStatus::ErrorBadNCAHeader && program_nca != nullptr &&
+        program_nca->HasRomFSSectionReadFailure() &&
+        program_nca->GetType() == FileSys::NCAContentType::Program &&
+        program_nca->GetExeFS() == nullptr;
+    if (nsp_program_status != LoaderResultStatus::Success && !use_enabled_update_exefs)
     {
         return {nsp_program_status, {}};
     }
@@ -108,7 +123,19 @@ AppLoader_NSP::LoadResult AppLoader_NSP::Load(Systemloader & loader, ISystemModu
         return {LoaderResultStatus::ErrorNSPMissingProgramNCA, {}};
     }
 
-    const auto result = secondary_loader->Load(loader, systemModules);
+    if (!secondary_loader)
+    {
+        return {LoaderResultStatus::ErrorNSPMissingProgramNCA, {}};
+    }
+
+    const u32 update_version = nsp->GetTitleVersion(FileSys::GetUpdateTitleID(title_id));
+    FileSys::VirtualFile update_raw;
+    if (!nsp->IsExtractedType() && ReadUpdateRaw(update_raw) == LoaderResultStatus::Success)
+    {
+        static_cast<AppLoader_NCA*>(secondary_loader.get())->SetPackedUpdate(update_raw, update_version);
+    }
+
+    const AppLoader::LoadResult result = secondary_loader->Load(loader, systemModules);
     if (result.first != LoaderResultStatus::Success)
     {
         return result;
@@ -119,10 +146,9 @@ AppLoader_NSP::LoadResult AppLoader_NSP::Load(Systemloader & loader, ISystemModu
         UNIMPLEMENTED();
     }
 
-    FileSys::VirtualFile update_raw;
-    if (ReadUpdateRaw(update_raw) == LoaderResultStatus::Success && update_raw != nullptr)
+    if (update_raw != nullptr)
     {
-        loader.GetFileSystemController().SetPackedUpdate(result.second->process_id, std::move(update_raw));
+        loader.GetFileSystemController().SetPackedUpdate(result.second->process_id, std::move(update_raw), update_version);
     }
 
     is_loaded = true;
@@ -137,20 +163,19 @@ LoaderResultStatus AppLoader_NSP::VerifyIntegrity(std::function<bool(size_t, siz
         return LoaderResultStatus::ErrorIntegrityVerificationNotImplemented;
     }
 
-    // Get list of all NCAs.
-    const auto ncas = nsp->GetNCAsCollapsed();
+    const std::vector<std::shared_ptr<FileSys::NCA>> ncas = nsp->GetNCAsCollapsed();
 
     size_t total_size = 0;
     size_t processed_size = 0;
 
     // Loop over NCAs, collecting the total size to verify.
-    for (const auto& nca : ncas)
+    for (const std::shared_ptr<FileSys::NCA>& nca : ncas)
     {
         total_size += nca->BaseFile()->GetSize();
     }
 
     // Loop over NCAs again, verifying each.
-    for (const auto& nca : ncas)
+    for (const std::shared_ptr<FileSys::NCA>& nca : ncas)
     {
         AppLoader_NCA loader_nca(nca->BaseFile());
 
@@ -159,7 +184,7 @@ LoaderResultStatus AppLoader_NSP::VerifyIntegrity(std::function<bool(size_t, siz
             return progress_callback(processed_size + nca_processed_size, total_size);
         };
 
-        const auto verification_result = loader_nca.VerifyIntegrity(NcaProgressCallback);
+        const LoaderResultStatus verification_result = loader_nca.VerifyIntegrity(NcaProgressCallback);
         if (verification_result != LoaderResultStatus::Success)
         {
             return verification_result;
@@ -183,15 +208,16 @@ LoaderResultStatus AppLoader_NSP::ReadUpdateRaw(FileSys::VirtualFile& out_file)
         return LoaderResultStatus::ErrorNoPackedUpdate;
     }
 
-    const auto read = nsp->GetNCAFile(FileSys::GetUpdateTitleID(nsp->GetProgramTitleID()), LoaderContentRecordType::Program);
+    const FileSys::VirtualFile read = nsp->GetNCAFile(FileSys::GetUpdateTitleID(nsp->GetProgramTitleID()), LoaderContentRecordType::Program, LoaderTitleType::Update);
 
     if (read == nullptr)
     {
         return LoaderResultStatus::ErrorNoPackedUpdate;
     }
 
-    const auto nca_test = std::make_shared<FileSys::NCA>(read);
-    if (nca_test->GetStatus() != LoaderResultStatus::ErrorMissingBKTRBaseRomFS)
+    const std::shared_ptr<FileSys::NCA> nca_test = std::make_shared<FileSys::NCA>(read);
+    if (nca_test->GetStatus() != LoaderResultStatus::ErrorMissingBKTRBaseRomFS &&
+        nca_test->GetStatus() != LoaderResultStatus::Success)
     {
         return nca_test->GetStatus();
     }

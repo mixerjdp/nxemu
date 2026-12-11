@@ -13,12 +13,16 @@ add_library(nxemu_ui STATIC
     emulation/emulator_session.h
     host/discord_presence.cpp
     host/discord_presence.h
+    host/machine_usage.cpp
+    host/machine_usage.h
     host/process_usage.cpp
     host/process_usage.h
     host/sdl_input.cpp
     host/sdl_input.h
     host/shell.cpp
     host/shell.h
+    host/system_browser.cpp
+    host/system_browser.h
     host/system_language.cpp
     host/system_language.h
     host/system_fonts.cpp
@@ -59,6 +63,10 @@ add_library(nxemu_ui STATIC
     library/game_cache.h
     library/game_details.cpp
     library/game_details.h
+    library/game_directory_notifications.cpp
+    library/game_directory_notifications.h
+    library/game_directory_watcher.cpp
+    library/game_directory_watcher.h
     library/game_library.cpp
     library/game_library.h
     library/play_time.cpp
@@ -76,6 +84,14 @@ add_library(nxemu_ui STATIC
     views/menu_bar.h
     views/message_dialog.cpp
     views/message_dialog.h
+    views/applet_input.cpp
+    views/applet_input.h
+    views/mii_editor.cpp
+    views/mii_editor.h
+    views/applet_message.cpp
+    views/applet_message.h
+    views/software_keyboard.cpp
+    views/software_keyboard.h
     views/performance_overlay.cpp
     views/performance_overlay.h
     views/popup_menu.cpp
@@ -111,12 +127,15 @@ add_library(nxemu_ui STATIC
     views/directories_dialog.h
     views/firmware_dialog.cpp
     views/firmware_dialog.h
+    views/shader_import_dialog.cpp
+    views/shader_import_dialog.h
     views/shader_profile_dialog.cpp
     views/shader_profile_dialog.h
     views/hotkeys.cpp
     views/hotkeys.h
     views/loading_screen.cpp
     views/loading_screen.h
+    views/load_stage.h
     views/profiles_dialog.cpp
     views/profiles_dialog.h
     views/shortcut.cpp
@@ -125,6 +144,7 @@ add_library(nxemu_ui STATIC
     views/tooltip.h
     "${_nxemu_rmlui_backends}/RmlUi_Platform_SDL.cpp"
 )
+add_dependencies(nxemu_ui nxemu_version)
 
 # The interface's shaders are compiled to SPIR-V headers at build time.
 find_program(GLSLANGVALIDATOR "glslangValidator" HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin" REQUIRED)
@@ -164,10 +184,12 @@ target_link_libraries(nxemu_ui
 
 if(APPLE)
     find_library(CORETEXT_FRAMEWORK CoreText REQUIRED)
+    find_library(CORESERVICES_FRAMEWORK CoreServices REQUIRED)
+    find_library(COREFOUNDATION_FRAMEWORK CoreFoundation REQUIRED)
     find_library(APPKIT_FRAMEWORK AppKit REQUIRED)
     find_library(UNIFORMTYPEIDENTIFIERS_FRAMEWORK UniformTypeIdentifiers REQUIRED)
     target_sources(nxemu_ui PRIVATE platform/file_dialogs_macos.mm platform/platform_macos.mm)
-    target_link_libraries(nxemu_ui PRIVATE "${CORETEXT_FRAMEWORK}" "${APPKIT_FRAMEWORK}" "${UNIFORMTYPEIDENTIFIERS_FRAMEWORK}")
+    target_link_libraries(nxemu_ui PRIVATE "${CORETEXT_FRAMEWORK}" "${CORESERVICES_FRAMEWORK}" "${COREFOUNDATION_FRAMEWORK}" "${APPKIT_FRAMEWORK}" "${UNIFORMTYPEIDENTIFIERS_FRAMEWORK}")
 elseif(WIN32)
     target_link_libraries(nxemu_ui PRIVATE comdlg32 ole32 shell32 advapi32)
 elseif(UNIX)

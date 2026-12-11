@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2022 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "video_settings.h"
 #include "yuzu_common/yuzu_assert.h"
 #include "yuzu_common/logging/log.h"
 #include "yuzu_common/settings.h"
@@ -30,7 +31,7 @@ void Puller::ProcessBindMethod(const MethodCall& method_call) {
     // Bind the current subchannel to the desired engine id.
     LOG_DEBUG(HW_GPU, "Binding subchannel {} to engine {}", method_call.subchannel,
               method_call.argument);
-    const auto engine_id = static_cast<EngineID>(method_call.argument);
+    const EngineID engine_id = static_cast<EngineID>(method_call.argument);
     bound_engines[method_call.subchannel] = engine_id;
     switch (engine_id) {
     case EngineID::FERMI_TWOD_A:
@@ -62,17 +63,33 @@ void Puller::ProcessBindMethod(const MethodCall& method_call) {
 void Puller::ProcessFenceActionMethod() {
     switch (regs.fence_action.op) {
     case Puller::FenceOperation::Acquire: {
+        rasterizer->OnGuestSynchronization();
         // UNIMPLEMENTED_MSG("Channel Scheduling pending.");
         // A syncpoint the host has already reached needs no wait. Otherwise, without channel
         // scheduling, the pending fences are released as before.
-        const auto& syncpoints = gpu.Host1x().GetSyncpointManager();
-        if (syncpoints.IsReadyHost(regs.fence_action.syncpoint_id, regs.fence_value)) {
+        const Host1x::SyncpointManager& syncpoints = gpu.Host1x().GetSyncpointManager();
+        // Not IsReadyHost, which fences passed at decode raise before the producing work is encoded
+        if (syncpoints.IsCompleted(regs.fence_action.syncpoint_id, regs.fence_value)) {
+            break;
+        }
+        // The guest value is raised once the producing GPU work is encoded earlier on
+        // the same in-order host GPU queue. A GPU-side ordering barrier suffices without
+        // stalling the GPU thread in WaitForFence(). Skip under Exact accuracy so strict
+        // synchronous readback/fence semantics remain intact.
+        if (!Settings::IsGpuReadbackExact() &&
+            syncpoints.IsReadyGuest(regs.fence_action.syncpoint_id, regs.fence_value)) {
+            rasterizer->WaitForIdle();
             break;
         }
         rasterizer->ReleaseFences();
         break;
     }
     case Puller::FenceOperation::Increment:
+        if (dma_pusher.SignalsFencesAtDecode())
+        {
+            rasterizer->SignalSyncPointPassedAtDecode(regs.fence_action.syncpoint_id);
+            break;
+        }
         rasterizer->SignalSyncPoint(regs.fence_action.syncpoint_id);
         break;
     default:
@@ -82,8 +99,8 @@ void Puller::ProcessFenceActionMethod() {
 }
 
 void Puller::ProcessSemaphoreTriggerMethod() {
-    const auto semaphoreOperationMask = 0xF;
-    const auto op =
+    const int semaphoreOperationMask = 0xF;
+    const Puller::GpuSemaphoreOperation op =
         static_cast<GpuSemaphoreOperation>(regs.semaphore_trigger & semaphoreOperationMask);
     if (op == GpuSemaphoreOperation::WriteLong) {
         const GPUVAddr sequence_address{regs.semaphore_address.SemaphoreAddress()};
@@ -91,6 +108,7 @@ void Puller::ProcessSemaphoreTriggerMethod() {
         rasterizer->Query(sequence_address, VideoCommon::QueryType::Payload,
                           VideoCommon::QueryPropertiesFlags::HasTimeout, payload, 0);
     } else {
+        rasterizer->OnGuestSynchronization();
         do {
             const u32 word{memory_manager.Read<u32>(regs.semaphore_address.SemaphoreAddress())};
             regs.acquire_source = true;
@@ -129,12 +147,22 @@ void Puller::ProcessSemaphoreRelease() {
 }
 
 void Puller::ProcessSemaphoreAcquire() {
+    rasterizer->OnGuestSynchronization();
     u32 word = memory_manager.Read<u32>(regs.semaphore_address.SemaphoreAddress());
-    const auto value = regs.semaphore_acquire;
+    const u32 value = regs.semaphore_acquire;
     while (word != value) {
+        if (memory_manager.GetPointer(regs.semaphore_address.SemaphoreAddress()) == nullptr)
+            [[unlikely]] {
+            // The guest unmapped the semaphore, as on exit: nothing can release it anymore
+            LOG_WARNING(HW_GPU, "Semaphore acquire on unmapped memory 0x{:x}",
+                        regs.semaphore_address.SemaphoreAddress());
+            break;
+        }
         regs.acquire_active = true;
         regs.acquire_value = value;
         rasterizer->ReleaseFences();
+        // The guest thread that releases the semaphore may be waiting for recorded work
+        rasterizer->ServiceInPlaceWaits();
         word = memory_manager.Read<u32>(regs.semaphore_address.SemaphoreAddress());
         // TODO(kemathe73) figure out how to do the acquire_timeout
         regs.acquire_mode = false;
@@ -145,7 +173,7 @@ void Puller::ProcessSemaphoreAcquire() {
 /// Calls a GPU puller method.
 void Puller::CallPullerMethod(const MethodCall& method_call) {
     regs.reg_array[method_call.method] = method_call.argument;
-    const auto method = static_cast<BufferMethods>(method_call.method);
+    const BufferMethods method = static_cast<BufferMethods>(method_call.method);
 
     switch (method) {
     case BufferMethods::BindObject: {
@@ -159,6 +187,10 @@ void Puller::CallPullerMethod(const MethodCall& method_call) {
     case BufferMethods::SyncpointPayload:
     case BufferMethods::WrcacheFlush:
         break;
+    case BufferMethods::NonStallInterrupt:
+        // Games push it right after a semaphore release so the host wakes CPU waiters.
+        // That release already wrote memory, and HOS exposes no event for the interrupt.
+        break;
     case BufferMethods::RefCnt:
         rasterizer->SignalReference();
         break;
@@ -170,10 +202,6 @@ void Puller::CallPullerMethod(const MethodCall& method_call) {
         break;
     case BufferMethods::SemaphoreOperation: {
         ProcessSemaphoreTriggerMethod();
-        break;
-    }
-    case BufferMethods::NonStallInterrupt: {
-        LOG_ERROR(HW_GPU, "Special puller engine method NonStallInterrupt not implemented");
         break;
     }
     case BufferMethods::MemOpA: {
@@ -308,7 +336,7 @@ void Puller::BindRasterizer(VideoCore::RasterizerInterface* rasterizer_) {
 
 /// Determines where the method should be executed.
 [[nodiscard]] bool Puller::ExecuteMethodOnEngine(u32 method) {
-    const auto buffer_method = static_cast<BufferMethods>(method);
+    const BufferMethods buffer_method = static_cast<BufferMethods>(method);
     return buffer_method >= BufferMethods::NonPullerMethods;
 }
 

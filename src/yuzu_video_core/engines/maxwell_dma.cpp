@@ -95,6 +95,11 @@ GPUVAddr LineAddress(GPUVAddr base, s32 pitch, u32 line) {
     return base + static_cast<u64>(static_cast<s64>(pitch) * line);
 }
 
+u64 LinearToBlockLinearAddress(u64 address) {
+    return (address & ~0x1f0ULL) | ((address & 0x40) >> 2) | ((address & 0x10) << 1) |
+           ((address & 0x180) >> 1) | ((address & 0x20) << 3);
+}
+
 } // Anonymous namespace
 
 MaxwellDMA::MaxwellDMA(MemoryManager& memory_manager_)
@@ -134,13 +139,20 @@ void MaxwellDMA::CallMultiMethod(u32 method, const u32* base_start, u32 amount,
 }
 
 void MaxwellDMA::Launch() {
-    LOG_TRACE(Render_OpenGL, "DMA copy 0x{:x} -> 0x{:x}", static_cast<GPUVAddr>(regs.offset_in),
+    LOG_TRACE(HW_GPU, "DMA copy 0x{:x} -> 0x{:x}", static_cast<GPUVAddr>(regs.offset_in),
               static_cast<GPUVAddr>(regs.offset_out));
 
     // TODO(Subv): Perform more research and implement all features of this engine.
     const LaunchDMA& launch = regs.launch_dma;
     ASSERT(launch.interrupt_type == LaunchDMA::InterruptType::NONE);
-    ASSERT(launch.data_transfer_type == LaunchDMA::DataTransferType::NON_PIPELINED);
+    // A launch without a data transfer only releases the semaphore. The copy
+    // registers still hold the values of an older launch, so do not copy.
+    if (launch.data_transfer_type == LaunchDMA::DataTransferType::NONE) {
+        ReleaseSemaphore();
+        return;
+    }
+    // Copies run in order and complete before the next method is processed, so a
+    // pipelined transfer behaves the same as a non-pipelined one here.
 
     // Identity remaps run as the plain byte copies they are; any other remap
     // takes the component-wise path.
@@ -186,16 +198,12 @@ void MaxwellDMA::Launch() {
             }
         }
     } else {
-        auto& accelerate = rasterizer->AccessAccelerateDMA();
+        AccelerateDMAInterface& accelerate = rasterizer->AccessAccelerateDMA();
         memory_manager.FlushCaching();
-        const auto convert_linear_2_blocklinear_addr = [](u64 address) {
-            return (address & ~0x1f0ULL) | ((address & 0x40) >> 2) | ((address & 0x10) << 1) |
-                   ((address & 0x180) >> 1) | ((address & 0x20) << 3);
-        };
         const GPUVAddr src_address = regs.offset_in;
         const GPUVAddr dst_address = regs.offset_out;
-        const auto src_kind = memory_manager.GetPageKind(src_address);
-        const auto dst_kind = memory_manager.GetPageKind(dst_address);
+        const PTEKind src_kind = memory_manager.GetPageKind(src_address);
+        const PTEKind dst_kind = memory_manager.GetPageKind(dst_address);
         const bool is_src_pitch = IsPitchKind(src_kind);
         const bool is_dst_pitch = IsPitchKind(dst_kind);
         // GOB address conversion preserves bits [3:0], so each 16-byte segment is
@@ -224,20 +232,17 @@ void MaxwellDMA::Launch() {
         };
         if (!is_src_pitch && is_dst_pitch) {
             copy_gob_chunks(src_address, [&](u32 offset, u32 size) {
-                Tegra::Memory::GpuGuestMemoryScoped<
-                    u8, GuestMemoryFlags::SafeReadCachedWrite>
-                    tmp_write_buffer(memory_manager,
-                                     convert_linear_2_blocklinear_addr(src_address + offset),
-                                     size, &read_buffer);
-                tmp_write_buffer.SetAddressAndSize(dst_address + offset, size);
+                Tegra::Memory::GpuGuestMemory<u8, GuestMemoryFlags::SafeRead> chunk(
+                    memory_manager, LinearToBlockLinearAddress(src_address + offset), size,
+                    &read_buffer);
+                memory_manager.WriteBlockCached(dst_address + offset, chunk.data(), size);
             });
         } else if (is_src_pitch && !is_dst_pitch) {
             copy_gob_chunks(dst_address, [&](u32 offset, u32 size) {
-                Tegra::Memory::GpuGuestMemoryScoped<
-                    u8, GuestMemoryFlags::SafeReadCachedWrite>
-                    tmp_write_buffer(memory_manager, src_address + offset, size, &read_buffer);
-                tmp_write_buffer.SetAddressAndSize(
-                    convert_linear_2_blocklinear_addr(dst_address + offset), size);
+                Tegra::Memory::GpuGuestMemory<u8, GuestMemoryFlags::SafeRead> chunk(
+                    memory_manager, src_address + offset, size, &read_buffer);
+                memory_manager.WriteBlockCached(
+                    LinearToBlockLinearAddress(dst_address + offset), chunk.data(), size);
             });
         } else {
             if (!accelerate.BufferCopy(regs.offset_in, regs.offset_out, regs.line_length_in)) {
@@ -271,14 +276,16 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
     DMA::ImageCopy copy_info{};
     copy_info.length_x = regs.line_length_in;
     copy_info.length_y = regs.line_count;
-    auto& accelerate = rasterizer->AccessAccelerateDMA();
+    AccelerateDMAInterface& accelerate = rasterizer->AccessAccelerateDMA();
     if (accelerate.ImageToBuffer(copy_info, src_operand, dst_operand)) {
         return;
     }
 
     UNIMPLEMENTED_IF(regs.src_params.block_size.width != 0);
-    UNIMPLEMENTED_IF(regs.src_params.block_size.depth != 0);
-    UNIMPLEMENTED_IF(regs.src_params.block_size.depth == 0 && regs.src_params.depth != 1);
+    // 3D sources are read from the slice at the source address: the swizzle below
+    // walks the block-linear layout with the block depth. Only a layer offset is
+    // not handled.
+    UNIMPLEMENTED_IF(regs.src_params.layer != 0);
 
     // Deswizzle the input and copy it over.
     const DMA::Parameters& src_params = regs.src_params;
@@ -311,7 +318,13 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
     const size_t src_size =
         CalculateSize(true, bytes_per_pixel, width, height, depth, block_height, block_depth);
 
-    const size_t dst_size = dst_operand.pitch * regs.line_count;
+    // The swizzle below computes row offsets in 32 bits: a destination past 4 GiB cannot be
+    // written, and its size must not wrap.
+    const u64 dst_size = u64{dst_operand.pitch} * regs.line_count;
+    if (dst_size > (std::numeric_limits<u32>::max)()) [[unlikely]] {
+        LOG_ERROR(HW_GPU, "DMA image to pitch copy of {} bytes is too large", dst_size);
+        return;
+    }
 
     Tegra::Memory::GpuGuestMemory<u8, GuestMemoryFlags::SafeRead> tmp_read_buffer(
         memory_manager, src_operand.address, src_size, &read_buffer);
@@ -344,12 +357,12 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     DMA::ImageCopy copy_info{};
     copy_info.length_x = regs.line_length_in;
     copy_info.length_y = regs.line_count;
-    auto& accelerate = rasterizer->AccessAccelerateDMA();
+    AccelerateDMAInterface& accelerate = rasterizer->AccessAccelerateDMA();
     if (accelerate.BufferToImage(copy_info, src_operand, dst_operand)) {
         return;
     }
 
-    const auto& dst_params = regs.dst_params;
+    const DMA::Parameters& dst_params = regs.dst_params;
 
     const u32 base_bpp = !is_remapping ? 1U : num_remap_components * remap_components_size;
 
@@ -472,7 +485,7 @@ void MaxwellDMA::CopyRemappedLinear() {
     const size_t elements = regs.line_length_in;
     const size_t src_bytes = elements * RemapSrcBytesPerPixel(remap);
     const size_t dst_bytes = elements * RemapDstBytesPerPixel(remap);
-    const auto swizzle = RemapSwizzle(remap);
+    const std::array<RemapConst::Swizzle, 4> swizzle = RemapSwizzle(remap);
 
     // Filling every component with the same 32-bit constant is a buffer clear.
     bool uniform = remap.component_size_minus_one == 3 &&
@@ -586,7 +599,7 @@ bool MaxwellDMA::TryRemapInPlace() {
     const LaunchDMA& launch = regs.launch_dma;
     const DMA::Parameters& src = regs.src_params;
     const DMA::Parameters& dst = regs.dst_params;
-    const auto shuffle = MakeRemapShuffle(regs.remap_const);
+    const std::optional<RemapShuffle> shuffle = MakeRemapShuffle(regs.remap_const);
     if (!shuffle || shuffle->src_bytes_per_pixel != shuffle->dst_bytes_per_pixel ||
         launch.src_memory_layout != LaunchDMA::MemoryLayout::BLOCKLINEAR ||
         launch.dst_memory_layout != LaunchDMA::MemoryLayout::BLOCKLINEAR) {
@@ -622,9 +635,9 @@ bool MaxwellDMA::TryRemapInPlace() {
     Tegra::Memory::GpuGuestMemoryScoped<u8, GuestMemoryFlags::SafeReadCachedWrite>
         tmp_write_buffer(memory_manager, regs.offset_out, size, &write_buffer);
     // Different GPU addresses can still share host memory.
-    const auto src_host = reinterpret_cast<uintptr_t>(tmp_read_buffer.data());
-    const auto dst_host = reinterpret_cast<uintptr_t>(tmp_write_buffer.data());
-    const auto host_distance = src_host < dst_host ? dst_host - src_host : src_host - dst_host;
+    const uintptr_t src_host = reinterpret_cast<uintptr_t>(tmp_read_buffer.data());
+    const uintptr_t dst_host = reinterpret_cast<uintptr_t>(tmp_write_buffer.data());
+    const uintptr_t host_distance = src_host < dst_host ? dst_host - src_host : src_host - dst_host;
     const u8* source = tmp_read_buffer.data();
     if (host_distance != 0 && host_distance < size) {
         remap_buffer.resize_destructive(size);
@@ -636,7 +649,7 @@ bool MaxwellDMA::TryRemapInPlace() {
 }
 
 void MaxwellDMA::ReleaseSemaphore() {
-    const auto type = regs.launch_dma.semaphore_type;
+    const LaunchDMA::SemaphoreType type = regs.launch_dma.semaphore_type;
     const GPUVAddr address = regs.semaphore.address;
     const u32 payload = regs.semaphore.payload;
     VideoCommon::QueryPropertiesFlags flags{VideoCommon::QueryPropertiesFlags::IsAFence};
@@ -653,7 +666,7 @@ void MaxwellDMA::ReleaseSemaphore() {
         break;
     }
     default:
-        ASSERT_MSG(false, "Unknown semaphore type: {}", static_cast<u32>(type.Value()));
+        ASSERT_MSG(false, "Unknown semaphore type: {}", static_cast<u32>(type));
         break;
     }
 }

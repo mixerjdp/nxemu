@@ -13,6 +13,7 @@
 #include "core/loader/nca.h"
 #include "core/loader/nro.h"
 #include "core/loader/nsp.h"
+#include "core/loader/nx.h"
 #include "core/loader/xci.h"
 #include "system_loader.h"
 
@@ -23,7 +24,7 @@ namespace {
 template <Common::DerivedFrom<AppLoader> T>
 std::optional<LoaderFileType> IdentifyFileLoader(FileSys::VirtualFile file)
 {
-    const auto file_type = T::IdentifyType(file);
+    const LoaderFileType file_type = T::IdentifyType(file);
     if (file_type != LoaderFileType::Error)
     {
         return file_type;
@@ -46,19 +47,20 @@ LoaderFileType IdentifyFile(FileSys::VirtualFile file)
             return LoaderFileType::DeconstructedRomDirectory;
         }
     }
-    if (const auto nro_type = IdentifyFileLoader<AppLoader_NRO>(file))
+    if (AppLoader_NX::IdentifyType(file)==LoaderFileType::NX) return LoaderFileType::NX;
+    if (const std::optional<LoaderFileType> nro_type = IdentifyFileLoader<AppLoader_NRO>(file))
     {
         return *nro_type;
     }
-    else if (const auto nca_type = IdentifyFileLoader<AppLoader_NCA>(file))
+    else if (const std::optional<LoaderFileType> nca_type = IdentifyFileLoader<AppLoader_NCA>(file))
     {
         return *nca_type;
     }
-    else if (const auto xci_type = IdentifyFileLoader<AppLoader_XCI>(file))
+    else if (const std::optional<LoaderFileType> xci_type = IdentifyFileLoader<AppLoader_XCI>(file))
     {
         return *xci_type;
     }
-    else if (const auto nsp_type = IdentifyFileLoader<AppLoader_NSP>(file))
+    else if (const std::optional<LoaderFileType> nsp_type = IdentifyFileLoader<AppLoader_NSP>(file))
     {
         return *nsp_type;
     }
@@ -77,6 +79,7 @@ LoaderFileType GuessFromFilename(const std::string & name)
 {
     const std::string extension = Common::ToLower(std::string(Common::FS::GetExtensionFromFilename(name)));
 
+    if (extension == "nx") return LoaderFileType::NX;
     if (extension == "nro")
     {
         return LoaderFileType::NRO;
@@ -99,6 +102,7 @@ LoaderFileType GuessFromFilename(const std::string & name)
 std::string GetFileTypeString(LoaderFileType type)
 {
     switch (type) {
+    case LoaderFileType::NX: return "NX";
     case LoaderFileType::NRO:
         return "NRO";
     case LoaderFileType::NCA:
@@ -130,9 +134,11 @@ AppLoader::~AppLoader() = default;
  * @param program_index Specifies the index within the container of the program to launch.
  * @return std::shared_ptr<AppLoader> a pointer to a loader object;  nullptr for unsupported type
  */
-static std::shared_ptr<AppLoader> GetFileLoader(Systemloader & loader, FileSys::VirtualFile file, LoaderFileType type, uint64_t program_id, std::size_t program_index)
+static std::shared_ptr<AppLoader> GetFileLoader(Systemloader & loader, FileSys::VirtualFile file, LoaderFileType type, uint64_t program_id, std::size_t program_index, std::string_view host_path)
 {
     switch (type) {
+    case LoaderFileType::NX:
+        return std::make_shared<AppLoader_NX>(std::move(file),program_id,program_index,host_path);
     // NX NRO file format.
     case LoaderFileType::NRO:
         return std::make_shared<AppLoader_NRO>(std::move(file));
@@ -156,7 +162,7 @@ static std::shared_ptr<AppLoader> GetFileLoader(Systemloader & loader, FileSys::
     }
 }
 
-std::shared_ptr<AppLoader> GetLoader(Systemloader & loader, FileSys::VirtualFile file, uint64_t program_id, std::size_t program_index)
+std::shared_ptr<AppLoader> GetLoader(Systemloader & loader, FileSys::VirtualFile file, uint64_t program_id, std::size_t program_index, std::string_view host_path)
 {
     if (!file)
     {
@@ -174,7 +180,7 @@ std::shared_ptr<AppLoader> GetLoader(Systemloader & loader, FileSys::VirtualFile
 
     LOG_DEBUG(Loader, "Loading file {} as {}...", file->GetName(), GetFileTypeString(type));
 
-    return GetFileLoader(loader, std::move(file), type, program_id, program_index);
+    return GetFileLoader(loader, std::move(file), type, program_id, program_index,host_path);
 }
 
 } // namespace Loader

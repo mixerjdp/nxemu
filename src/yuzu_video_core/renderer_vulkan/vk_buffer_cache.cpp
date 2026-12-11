@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "yuzu_video_core/renderer_vulkan/vk_buffer_cache.h"
+#include "yuzu_common/alignment.h"
 #include "yuzu_common/readback_reference.h"
 #include "yuzu_shader_recompiler/backend/spirv/emit_spirv.h"
 
@@ -72,7 +73,8 @@ size_t BytesPerIndex(VkIndexType index_type) {
     }
 }
 
-vk::Buffer CreateBuffer(const Device& device, const MemoryAllocator& memory_allocator, u64 size) {
+vk::Buffer CreateBuffer(const Device& device, const MemoryAllocator& memory_allocator,
+                        StagingBufferPool& staging_pool, u64 size) {
     VkBufferUsageFlags flags =
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
         VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT |
@@ -95,6 +97,17 @@ vk::Buffer CreateBuffer(const Device& device, const MemoryAllocator& memory_allo
         .queueFamilyIndexCount = 0,
         .pQueueFamilyIndices = nullptr,
     };
+    if (vk::Buffer buffer = memory_allocator.TryCreateBuffer(buffer_ci, MemoryUsage::DeviceLocal)) {
+        return buffer;
+    }
+    // The staging pool holds most of the memory that can be freed now (Lichii #262: 926 MiB of
+    // a 3.2 GB heap when a 128 KiB guest buffer had no room after a scene change).
+    static u32 logged{};
+    if (logged++ < 32) {
+        LOG_WARNING(Render_Vulkan,
+                    "No memory for a {} byte buffer; freeing staging buffers and retrying", size);
+    }
+    staging_pool.ReleaseMemory();
     return memory_allocator.CreateBuffer(buffer_ci, MemoryUsage::DeviceLocal);
 }
 } // Anonymous namespace
@@ -111,19 +124,21 @@ Buffer::Buffer(BufferCacheRuntime& runtime, VideoCommon::NullBufferParams null_p
 
 Buffer::Buffer(BufferCacheRuntime& runtime, DAddr cpu_addr_, u64 size_bytes_)
     : VideoCommon::BufferBase(cpu_addr_, size_bytes_), device{&runtime.device},
-      buffer{CreateBuffer(*device, runtime.memory_allocator, SizeBytes())}, tracker{SizeBytes()} {
+      buffer{CreateBuffer(*device, runtime.memory_allocator, runtime.staging_pool, SizeBytes())}, tracker{SizeBytes()} {
     if (runtime.device.HasDebuggingToolAttached()) {
         buffer.SetObjectNameEXT(fmt::format("Buffer 0x{:x}", CpuAddr()).c_str());
     }
 }
 
-VkBufferView Buffer::View(u32 offset, u32 size, VideoCore::Surface::PixelFormat format) {
-    const BufferView* view{FindOrCreateView(offset, size, format)};
+VkBufferView Buffer::View(u32 offset, u32 size, VideoCore::Surface::PixelFormat format,
+                          const Scheduler& scheduler) {
+    const BufferView* view{FindOrCreateView(offset, size, format, scheduler)};
     return view ? *view->handle : VK_NULL_HANDLE;
 }
 
-VkBufferView Buffer::SizeView(u32 offset, u32 size, VideoCore::Surface::PixelFormat format) {
-    const BufferView* view{FindOrCreateView(offset, size, format)};
+VkBufferView Buffer::SizeView(u32 offset, u32 size, VideoCore::Surface::PixelFormat format,
+                              const Scheduler& scheduler) {
+    const BufferView* view{FindOrCreateView(offset, size, format, scheduler)};
     if (!view) {
         return VK_NULL_HANDLE;
     }
@@ -131,7 +146,8 @@ VkBufferView Buffer::SizeView(u32 offset, u32 size, VideoCore::Surface::PixelFor
 }
 
 const Buffer::BufferView* Buffer::FindOrCreateView(u32 offset, u32 size,
-                                                   VideoCore::Surface::PixelFormat format) {
+                                                   VideoCore::Surface::PixelFormat format,
+                                                   const Scheduler& scheduler) {
     if (!device) {
         // Null buffer supported, return a null descriptor
         return nullptr;
@@ -140,11 +156,24 @@ const Buffer::BufferView* Buffer::FindOrCreateView(u32 offset, u32 size,
         offset = 0;
         size = 0;
     }
-    const auto it{std::ranges::find_if(views, [offset, size, format](const BufferView& view) {
+    const std::vector<BufferView>::iterator it{std::ranges::find_if(views, [offset, size, format](const BufferView& view) {
         return offset == view.offset && size == view.size && format == view.format;
     })};
+    // The view is bound now and its descriptor is recorded in this tick
+    const u64 tick{scheduler.CurrentTick()};
     if (it != views.end()) {
+        it->last_use = tick;
         return &*it;
+    }
+    if (views.size() >= view_sweep_size) {
+        // A flush may come between the bind and the recorded descriptor update: keep a view
+        // until the tick after its last use is done as well
+        static constexpr u64 SAFETY_TICKS = 2;
+        std::erase_if(views, [&](const BufferView& view) {
+            return scheduler.IsFree(view.last_use + SAFETY_TICKS);
+        });
+        // Views still in use stay: grow the limit so a busy buffer is not swept every bind
+        view_sweep_size = (std::max)(MIN_VIEW_SWEEP, views.size() * 2);
     }
     MoltenVK::TexelBufferRange range{offset, size, size, true};
     if (device->NeedsTexelBufferPad() && !is_null) {
@@ -176,6 +205,7 @@ const Buffer::BufferView* Buffer::FindOrCreateView(u32 offset, u32 size,
         // Both views are the same unless the range was moved back to an aligned offset
         .size_handle = range.size_view_size != range.size ? create_view(range.size_view_size)
                                                           : vk::BufferView{},
+        .last_use = tick,
     });
     return &views.back();
 }
@@ -190,13 +220,21 @@ public:
     virtual ~QuadIndexBuffer() = default;
 
     void UpdateBuffer(u32 num_indices_) {
+        while (!retired_buffers.empty() && scheduler.IsFree(retired_buffers.front().first)) {
+            retired_buffers.erase(retired_buffers.begin());
+        }
         if (num_indices_ <= num_indices) {
             return;
         }
 
-        scheduler.Finish();
+        // Commands recorded so far may still use the old buffer: keep it until the GPU passes
+        // this tick instead of stalling the thread on scheduler.Finish().
+        if (buffer) {
+            retired_buffers.emplace_back(scheduler.CurrentTick(), std::move(buffer));
+        }
 
-        num_indices = num_indices_;
+        // Grow by at least 1.5x so gradually increasing draw counts do not reallocate every draw.
+        num_indices = (std::max)(num_indices_, num_indices + num_indices / 2);
         index_type = IndexTypeFromNumElements(device, num_indices);
 
         const u32 num_quads = GetQuadsNum(num_indices);
@@ -287,6 +325,7 @@ protected:
     StagingBufferPool& staging_pool;
 
     vk::Buffer buffer{};
+    std::vector<std::pair<u64, vk::Buffer>> retired_buffers; ///< GPU tick that frees each one
     MemoryCommit memory_commit{};
     VkIndexType index_type{};
     u32 num_indices = 0;
@@ -410,6 +449,23 @@ BufferCacheRuntime::BufferCacheRuntime(const Device& device_, MemoryAllocator& m
         uint8_pass = std::make_unique<Uint8Pass>(device, scheduler, descriptor_pool, staging_pool,
                                                  compute_pass_descriptor_queue);
     }
+    prefetch_buffer = memory_allocator.CreateBuffer(
+        VkBufferCreateInfo{
+            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .pNext = nullptr,
+            .flags = 0,
+            .size = PrefetchRingSize,
+            .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+            .queueFamilyIndexCount = 0,
+            .pQueueFamilyIndices = nullptr,
+        },
+        MemoryUsage::Stream);
+    // The decode thread writes copies without flushing them for the GPU
+    if (prefetch_buffer.IsHostCoherent()) {
+        prefetch_span = prefetch_buffer.Mapped();
+    }
+    prefetch_alignment = std::max<uint64_t>(64, device.GetUniformBufferAlignment());
     quad_array_index_buffer = std::make_shared<QuadArrayIndexBuffer>(device_, memory_allocator_,
                                                                      scheduler_, staging_pool_);
     quad_strip_index_buffer = std::make_shared<QuadStripIndexBuffer>(device_, memory_allocator_,
@@ -473,15 +529,15 @@ bool BufferCacheRuntime::DifferentialReadback(Buffer& buffer, const StagingBuffe
                 used, used + bytes, std::memory_order_relaxed));
             try {
                 buffer.readback_shadow = std::make_shared<ReadbackShadow>(
-                    readback_shadow_budget, bytes, CreateBuffer(device, memory_allocator, bytes));
+                    readback_shadow_budget, bytes, CreateBuffer(device, memory_allocator, staging_pool, bytes));
             } catch (...) {
                 readback_shadow_budget->used.fetch_sub(bytes, std::memory_order_relaxed);
                 throw;
             }
             has_readback_references = true;
         }
-        auto& reference = buffer.readback_shadow->reference;
-        const auto valid = reference.ValidMask(copy.src_offset, copy.size);
+        Common::ReadbackReference& reference = buffer.readback_shadow->reference;
+        const Common::ReadbackReference::Mask valid = reference.ValidMask(copy.src_offset, copy.size);
         readback_delta_pass->Copy(buffer.Handle(), *buffer.readback_shadow->buffer,
                                  data.buffer, flags.buffer, copy.src_offset, copy.dst_offset,
                                  copy.size, flags.offset + flag_offset,
@@ -503,6 +559,286 @@ void BufferCacheRuntime::FreeDeferredStagingBuffer(StagingBufferRef& ref) {
     staging_pool.FreeDeferred(ref);
 }
 
+BufferCacheRuntime::~BufferCacheRuntime() {
+    const vk::DeviceDispatch& dld = device.GetDispatchLoader();
+    const VkDevice handle = *device.GetLogical();
+    if (host_mapped_imported_chunks > 0) {
+        LOG_INFO(Render_Vulkan, "Releasing {} on-demand guest RAM chunks ({} MiB imported)",
+                 host_mapped_imported_chunks, host_mapped_imported_bytes >> 20);
+    }
+    for (size_t index = 0; index < host_mapped_chunks.size(); ++index) {
+        const HostMappedChunk& chunk = host_mapped_chunks[index];
+        if (chunk.buffer != VK_NULL_HANDLE) {
+            dld.vkDestroyBuffer(handle, chunk.buffer, nullptr);
+        }
+        if (chunk.memory != VK_NULL_HANDLE) {
+            dld.vkFreeMemory(handle, chunk.memory, nullptr);
+            if (host_mapped_on_pin) {
+                host_mapped_on_pin(static_cast<uint64_t>(index) << HostMappedChunkBits, chunk.size,
+                                   false);
+            }
+        }
+    }
+}
+bool BufferCacheRuntime::AllocatePrefetch(u32 size, u32& offset, u8*& pointer) {
+    if (prefetch_span.empty() || size == 0 || size > PrefetchRingSize / 8) {
+        return false;
+    }
+    uint64_t start = Common::AlignUp(prefetch_head, prefetch_alignment);
+    if (start % PrefetchRingSize + size > PrefetchRingSize) {
+        start = Common::AlignUp(start, PrefetchRingSize);
+    }
+    if (start + size - prefetch_tail > PrefetchRingSize) {
+        MasterSemaphore& master = scheduler.GetMasterSemaphore();
+        master.Refresh();
+        std::scoped_lock lock{prefetch_mutex};
+        while (!prefetch_releases.empty() && master.IsFree(prefetch_releases.front().tick)) {
+            prefetch_tail = std::max(prefetch_tail, prefetch_releases.front().position);
+            prefetch_releases.pop_front();
+        }
+        if (start + size - prefetch_tail > PrefetchRingSize) {
+            return false;
+        }
+    }
+    prefetch_head = start + size;
+    offset = static_cast<u32>(start % PrefetchRingSize);
+    pointer = prefetch_span.data() + offset;
+    return true;
+}
+
+void BufferCacheRuntime::ReleasePrefetch(uint64_t position) {
+    if (position <= prefetch_released) {
+        return;
+    }
+    prefetch_released = position;
+    const u64 tick = scheduler.CurrentTick();
+    std::scoped_lock lock{prefetch_mutex};
+    if (!prefetch_releases.empty() && prefetch_releases.back().tick == tick) {
+        prefetch_releases.back().position = position;
+        return;
+    }
+    prefetch_releases.push_back({position, tick});
+}
+
+namespace {
+[[nodiscard]] bool HostImportNeedsPinnedBacking(VkDriverId driver_id) noexcept {
+#ifdef __linux__
+    // Drivers with kernel MMU notifiers (HMM/userptr) or CPU software rasterizers stay coherent
+    // across memfd hole punching (MADV_REMOVE / fallocate). Other Linux/Android drivers (such as
+    // NVIDIA proprietary) pin physical pages via get_user_pages and would keep reading stale pages
+    // if a hole were punched in an imported chunk.
+    switch (driver_id) {
+    case VK_DRIVER_ID_MESA_RADV:
+    case VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA:
+    case VK_DRIVER_ID_MESA_NVK:
+    case VK_DRIVER_ID_MESA_LLVMPIPE:
+    case VK_DRIVER_ID_GOOGLE_SWIFTSHADER:
+        return false;
+    default:
+        return true;
+    }
+#else
+    (void)driver_id;
+    return false;
+#endif
+}
+} // namespace
+
+bool BufferCacheRuntime::InitHostMappedGuestMemory(
+    const u8* base, uint64_t size, std::function<void(uint64_t, uint64_t, bool)> on_pin) {
+    // MoltenVK can accept the import and then fail Metal command buffers with out-of-memory errors
+    if (device.GetDriverID() == VK_DRIVER_ID_MOLTENVK ||
+        !device.IsExtExternalMemoryHostSupported() || base == nullptr || size == 0) {
+        return false;
+    }
+    const vk::DeviceDispatch& dld = device.GetDispatchLoader();
+    const VkDevice handle = *device.GetLogical();
+    const PFN_vkGetMemoryHostPointerPropertiesEXT get_properties = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(
+        dld.vkGetDeviceProcAddr(handle, "vkGetMemoryHostPointerPropertiesEXT"));
+    const PFN_vkGetBufferMemoryRequirements get_requirements = reinterpret_cast<PFN_vkGetBufferMemoryRequirements>(
+        dld.vkGetDeviceProcAddr(handle, "vkGetBufferMemoryRequirements"));
+    if (!get_properties || !get_requirements) {
+        return false;
+    }
+
+    VkPhysicalDeviceExternalMemoryHostPropertiesEXT host_props{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT,
+        .pNext = nullptr,
+        .minImportedHostPointerAlignment = 4096,
+    };
+    VkPhysicalDeviceProperties2 props2{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+        .pNext = &host_props,
+        .properties = {},
+    };
+    device.GetPhysical().GetProperties2(props2);
+    const uint64_t min_align =
+        std::max<uint64_t>(4096, static_cast<uint64_t>(host_props.minImportedHostPointerAlignment));
+    if (!std::has_single_bit(min_align) || min_align > HostMappedChunkSize ||
+        (reinterpret_cast<uintptr_t>(base) & (min_align - 1)) != 0) {
+        LOG_WARNING(Render_Vulkan,
+                    "Guest RAM base alignment incompatible with external memory host alignment {}",
+                    min_align);
+        return false;
+    }
+
+    // The CPU keeps using guest RAM, and writes it without flushing for the GPU.
+    constexpr VkMemoryPropertyFlags host_flags =
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const VkPhysicalDeviceMemoryProperties memory_properties =
+        device.GetPhysical().GetMemoryProperties().memoryProperties;
+    u32 host_type_bits = 0;
+    for (u32 type = 0; type < memory_properties.memoryTypeCount; ++type) {
+        if ((memory_properties.memoryTypes[type].propertyFlags & host_flags) == host_flags) {
+            host_type_bits |= 1U << type;
+        }
+    }
+
+    // Probe the base pointer without allocating or faulting the full guest backing.
+    VkMemoryHostPointerPropertiesEXT pointer_properties{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
+        .pNext = nullptr,
+        .memoryTypeBits = 0,
+    };
+    if (get_properties(handle, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+                       const_cast<u8*>(base), &pointer_properties) != VK_SUCCESS ||
+        (pointer_properties.memoryTypeBits & host_type_bits) == 0) {
+        LOG_WARNING(Render_Vulkan, "Guest RAM can't be imported as host-coherent device memory");
+        return false;
+    }
+
+    const size_t num_chunks =
+        static_cast<size_t>((size + HostMappedChunkSize - 1) >> HostMappedChunkBits);
+    host_mapped_chunks.assign(num_chunks, {});
+    pfn_get_host_pointer_properties = get_properties;
+    pfn_get_buffer_memory_requirements = get_requirements;
+    host_mapped_base = base;
+    host_mapped_size = size;
+    host_mapped_min_alignment = min_align;
+    host_mapped_type_bits = host_type_bits;
+    if (HostImportNeedsPinnedBacking(device.GetDriverID())) {
+        host_mapped_on_pin = std::move(on_pin);
+    }
+    host_mapped_ubo_alignment =
+        std::max<uint64_t>(16, static_cast<uint64_t>(device.GetUniformBufferAlignment()));
+    LOG_INFO(Render_Vulkan,
+             "Guest RAM ready for on-demand device import: {} MiB ({} x {} MiB chunks)",
+             size >> 20, num_chunks, HostMappedChunkSize >> 20);
+    return true;
+}
+
+VkBuffer BufferCacheRuntime::ImportHostMappedChunk(size_t chunk_index) {
+    HostMappedChunk& chunk = host_mapped_chunks[chunk_index];
+    if (chunk.buffer != VK_NULL_HANDLE || chunk.failed) {
+        return chunk.buffer;
+    }
+    const uint64_t chunk_offset = static_cast<uint64_t>(chunk_index) << HostMappedChunkBits;
+    uint64_t chunk_size = std::min(host_mapped_size - chunk_offset, HostMappedChunkSize);
+    chunk_size &= ~(host_mapped_min_alignment - 1);
+    if (chunk_size == 0) {
+        chunk.failed = true;
+        return VK_NULL_HANDLE;
+    }
+
+    const vk::DeviceDispatch& dld = device.GetDispatchLoader();
+    const VkDevice handle = *device.GetLogical();
+    void* const pointer = const_cast<u8*>(host_mapped_base + chunk_offset);
+
+    VkMemoryHostPointerPropertiesEXT pointer_properties{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
+        .pNext = nullptr,
+        .memoryTypeBits = 0,
+    };
+    if (pfn_get_host_pointer_properties(handle, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+                                        pointer, &pointer_properties) != VK_SUCCESS ||
+        (pointer_properties.memoryTypeBits & host_mapped_type_bits) == 0) {
+        chunk.failed = true;
+        return VK_NULL_HANDLE;
+    }
+
+    const VkExternalMemoryBufferCreateInfo external_info{
+        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+        .pNext = nullptr,
+        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+    };
+    const VkBufferCreateInfo buffer_info{
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .pNext = &external_info,
+        .flags = 0,
+        .size = chunk_size,
+        .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .queueFamilyIndexCount = 0,
+        .pQueueFamilyIndices = nullptr,
+    };
+    VkBuffer buffer{};
+    if (dld.vkCreateBuffer(handle, &buffer_info, nullptr, &buffer) != VK_SUCCESS) {
+        chunk.failed = true;
+        return VK_NULL_HANDLE;
+    }
+
+    VkMemoryRequirements requirements{};
+    pfn_get_buffer_memory_requirements(handle, buffer, &requirements);
+    const u32 type_bits =
+        pointer_properties.memoryTypeBits & host_mapped_type_bits & requirements.memoryTypeBits;
+    if (type_bits == 0 || chunk_size < requirements.size) {
+        dld.vkDestroyBuffer(handle, buffer, nullptr);
+        chunk.failed = true;
+        return VK_NULL_HANDLE;
+    }
+
+    const VkImportMemoryHostPointerInfoEXT import_info{
+        .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
+        .pNext = nullptr,
+        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+        .pHostPointer = pointer,
+    };
+    const VkMemoryAllocateInfo allocate_info{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .pNext = &import_info,
+        .allocationSize = chunk_size,
+        .memoryTypeIndex = static_cast<u32>(std::countr_zero(type_bits)),
+    };
+    // Pinned before the driver takes the pages, released only after Vulkan frees them
+    if (host_mapped_on_pin) {
+        host_mapped_on_pin(chunk_offset, chunk_size, true);
+    }
+    const auto unpin = [&] {
+        if (host_mapped_on_pin) {
+            host_mapped_on_pin(chunk_offset, chunk_size, false);
+        }
+    };
+    VkDeviceMemory memory{};
+    if (dld.vkAllocateMemory(handle, &allocate_info, nullptr, &memory) != VK_SUCCESS) {
+        dld.vkDestroyBuffer(handle, buffer, nullptr);
+        unpin();
+        chunk.failed = true;
+        LOG_WARNING(Render_Vulkan, "Importing {} MiB guest RAM chunk at offset {:#x} failed",
+                    chunk_size >> 20, chunk_offset);
+        return VK_NULL_HANDLE;
+    }
+    if (dld.vkBindBufferMemory(handle, buffer, memory, 0) != VK_SUCCESS) {
+        dld.vkDestroyBuffer(handle, buffer, nullptr);
+        dld.vkFreeMemory(handle, memory, nullptr);
+        unpin();
+        chunk.failed = true;
+        return VK_NULL_HANDLE;
+    }
+
+    chunk.buffer = buffer;
+    chunk.memory = memory;
+    chunk.size = chunk_size;
+    ++host_mapped_imported_chunks;
+    host_mapped_imported_bytes += chunk_size;
+    if (host_mapped_imported_chunks == 1 ||
+        (host_mapped_imported_chunks >= 4 && std::has_single_bit(host_mapped_imported_chunks))) {
+        LOG_INFO(Render_Vulkan, "On-demand guest RAM imported: {} chunks ({} MiB of {} MiB)",
+                 host_mapped_imported_chunks, host_mapped_imported_bytes >> 20,
+                 host_mapped_size >> 20);
+    }
+    return buffer;
+}
+
 u64 BufferCacheRuntime::GetDeviceLocalMemory() const {
     return device.GetDeviceLocalMemory();
 }
@@ -519,7 +855,7 @@ bool BufferCacheRuntime::ShouldStreamUniformBuffer(const Buffer& buffer, u32 off
     // Updating constants already used by this frame otherwise ends the render pass
     // for an ordered upload. Stream a snapshot on drivers that benefit from it.
     // The caller requires CPU-modified data and excludes GPU-modified ranges.
-    const auto driver = device.GetDriverID();
+    const VkDriverIdKHR driver = device.GetDriverID();
     return driver == VK_DRIVER_ID_MOLTENVK && buffer.IsRegionUsed(offset, size);
 }
 
@@ -538,7 +874,7 @@ void BufferCacheRuntime::MarkHostWrite(const Buffer& buffer) {
 VkBuffer BufferCacheRuntime::WriteTrackBitmap() {
     if (!write_track_bitmap) {
         constexpr u64 size = Shader::Backend::SPIRV::WRITE_TRACK_WORDS * sizeof(u32);
-        write_track_bitmap = CreateBuffer(device, memory_allocator, size);
+        write_track_bitmap = CreateBuffer(device, memory_allocator, staging_pool, size);
         scheduler.RequestOutsideRenderPassOperationContext();
         scheduler.Record([buffer = *write_track_bitmap](vk::CommandBuffer cmdbuf) {
             cmdbuf.FillBuffer(buffer, 0, VK_WHOLE_SIZE, 0);
@@ -768,7 +1104,7 @@ void BufferCacheRuntime::BindHostUint8IndexBuffer(std::span<const u8> indices, u
     // The staging pool keeps the allocation until the submission using it retires. The draw
     // reads from skip on, so bind before the widened indices rather than staging the prefix.
     const size_t prefix = size_t{skip} * sizeof(u16);
-    auto staging = staging_pool.Request(indices.size() * sizeof(u16), MemoryUsage::Upload);
+    StagingBufferRef staging = staging_pool.Request(indices.size() * sizeof(u16), MemoryUsage::Upload);
     u16* widened = reinterpret_cast<u16*>(staging.mapped_span.data());
     if (staging.offset >= prefix) {
         staging.offset -= prefix;
@@ -788,8 +1124,87 @@ void BufferCacheRuntime::BindHostUint8IndexBuffer(std::span<const u8> indices, u
     });
 }
 
+void BufferCacheRuntime::BindHostQuadIndexBuffer(std::span<const u8> indices,
+                                                 IndexFormat index_format, u32 base_vertex,
+                                                 u32 num_indices, bool is_strip) {
+    // Mirrors vulkan_quad_indexed.comp exactly, corner order included: reversing it
+    // flips the facing and the quad is culled.
+    static constexpr std::array<u32, 6> QUAD_CORNERS{0, 1, 2, 0, 2, 3};
+    static constexpr std::array<u32, 6> STRIP_CORNERS{0, 3, 1, 0, 2, 3};
+    const u32 index_size = index_format == IndexFormat::UnsignedByte    ? 1
+                           : index_format == IndexFormat::UnsignedShort ? 2
+                                                                        : 4;
+    const size_t available_indices = indices.size() / index_size;
+    const size_t bounded_indices = std::min<size_t>(num_indices, available_indices);
+    const size_t primitives =
+        bounded_indices < 4 ? 0 : (is_strip ? (bounded_indices - 2) / 2 : bounded_indices / 4);
+    if (primitives == 0) {
+        ReserveNullBuffer();
+        scheduler.Record([this](vk::CommandBuffer cmdbuf) {
+            cmdbuf.BindIndexBuffer(*null_buffer, 0, VK_INDEX_TYPE_UINT32);
+        });
+        return;
+    }
+    const size_t num_tri_vertices = primitives * 6;
+    StagingBufferRef staging = staging_pool.Request(num_tri_vertices * sizeof(u32), MemoryUsage::Upload);
+    u32* const out = reinterpret_cast<u32*>(staging.mapped_span.data());
+    const u8* const src = indices.data();
+    const auto read = [src, index_size](size_t at) -> u32 {
+        switch (index_size) {
+        case 1:
+            return src[at];
+        case 2: {
+            u16 value;
+            std::memcpy(&value, src + at * 2, sizeof(value));
+            return value;
+        }
+        default: {
+            u32 value;
+            std::memcpy(&value, src + at * 4, sizeof(value));
+            return value;
+        }
+        }
+    };
+    const std::array<u32, 6>& corners = is_strip ? STRIP_CORNERS : QUAD_CORNERS;
+    const size_t stride = is_strip ? 2 : 4;
+    if (!is_strip && index_size == 4) {
+        for (size_t id = 0; id < primitives; ++id) {
+            u32 q[4];
+            std::memcpy(q, src + id * 16, sizeof(q));
+            u32* const tri = out + id * 6;
+            tri[0] = q[0] + base_vertex;
+            tri[1] = q[1] + base_vertex;
+            tri[2] = q[2] + base_vertex;
+            tri[3] = q[0] + base_vertex;
+            tri[4] = q[2] + base_vertex;
+            tri[5] = q[3] + base_vertex;
+        }
+    } else {
+        for (size_t id = 0; id < primitives; ++id) {
+            for (size_t k = 0; k < 6; ++k) {
+                out[id * 6 + k] = read(id * stride + corners[k]) + base_vertex;
+            }
+        }
+    }
+    scheduler.Record([buffer = staging.buffer, offset = staging.offset](vk::CommandBuffer cmdbuf) {
+        cmdbuf.BindIndexBuffer(buffer, offset, VK_INDEX_TYPE_UINT32);
+    });
+}
+
 void BufferCacheRuntime::BindQuadIndexBuffer(PrimitiveTopology topology, u32 first, u32 count) {
-    if (count == 0) {
+    // Guard in 64-bit against bogus/corrupted guest vertex counts (or first + count
+    // overflow) before growing the quad LUT buffer (which stores 4 offset copies).
+    static constexpr u64 MAX_QUAD_LUT_VERTICES = 4ULL * 1024 * 1024;
+    const u64 required_vertices = u64{first} + u64{count};
+    if (count == 0 || required_vertices > MAX_QUAD_LUT_VERTICES) {
+        if (required_vertices > MAX_QUAD_LUT_VERTICES) {
+            static std::atomic<u32> logged{0};
+            if (logged.fetch_add(1, std::memory_order_relaxed) < 16) {
+                LOG_WARNING(Render_Vulkan,
+                            "Refusing quad LUT growth for huge draw (topology={} first={} count={})",
+                            static_cast<u32>(topology), first, count);
+            }
+        }
         ReserveNullBuffer();
         scheduler.Record([this](vk::CommandBuffer cmdbuf) {
             cmdbuf.BindIndexBuffer(*null_buffer, 0, VK_INDEX_TYPE_UINT32);
@@ -798,10 +1213,10 @@ void BufferCacheRuntime::BindQuadIndexBuffer(PrimitiveTopology topology, u32 fir
     }
 
     if (topology == PrimitiveTopology::Quads) {
-        quad_array_index_buffer->UpdateBuffer(first + count);
+        quad_array_index_buffer->UpdateBuffer(static_cast<u32>(required_vertices));
         quad_array_index_buffer->BindBuffer(first);
     } else if (topology == PrimitiveTopology::QuadStrip) {
-        quad_strip_index_buffer->UpdateBuffer(first + count);
+        quad_strip_index_buffer->UpdateBuffer(static_cast<u32>(required_vertices));
         quad_strip_index_buffer->BindBuffer(first);
     }
 }
@@ -882,7 +1297,7 @@ void BufferCacheRuntime::BindVertexBuffers(VideoCommon::HostBindings<Buffer>& bi
     }
     boost::container::small_vector<VkBuffer, 32> buffer_handles;
     for (u32 index = 0; index < bindings.buffers.size(); ++index) {
-        auto handle = bindings.buffers[index]->Handle();
+        VkBuffer handle = bindings.buffers[index]->Handle();
         if (handle == VK_NULL_HANDLE) {
             bindings.offsets[index] = 0;
             bindings.sizes[index] = VK_WHOLE_SIZE;

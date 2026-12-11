@@ -74,13 +74,17 @@ void RasterizerNull::SyncOperation(std::function<void()>&& func) {
     func();
 }
 void RasterizerNull::SignalSyncPoint(u32 value) {
-    auto& syncpoint_manager = m_gpu.Host1x().GetSyncpointManager();
+    Tegra::Host1x::SyncpointManager& syncpoint_manager = m_gpu.Host1x().GetSyncpointManager();
     syncpoint_manager.IncrementGuest(value);
     syncpoint_manager.IncrementHost(value);
 }
+void RasterizerNull::SignalSyncPointPassedAtDecode(u32 value) {
+    Tegra::Host1x::SyncpointManager& syncpoint_manager = m_gpu.Host1x().GetSyncpointManager();
+    syncpoint_manager.IncrementGuest(value);
+    syncpoint_manager.IncrementCompleted(value);
+}
 void RasterizerNull::SignalReference() {}
 void RasterizerNull::ReleaseFences(bool) {}
-void RasterizerNull::FlushAndInvalidateRegion(DAddr addr, u64 size, VideoCommon::CacheType) {}
 void RasterizerNull::WaitForIdle() {}
 void RasterizerNull::FragmentBarrier() {}
 void RasterizerNull::TiledCacheBarrier() {}
@@ -97,7 +101,7 @@ bool RasterizerNull::AccelerateSurfaceCopy(const Tegra::Engines::Fermi2D::Surfac
 void RasterizerNull::AccelerateInlineToMemory(GPUVAddr address, size_t copy_size,
                                               std::span<const u8> memory) {}
 void RasterizerNull::LoadDiskResources(u64 title_id, std::stop_token stop_loading,
-                                       const VideoCore::DiskResourceLoadCallback& callback, [[maybe_unused]] std::string_view content_identity, [[maybe_unused]] std::string_view game_path, [[maybe_unused]] std::string_view game_context) {}
+                                       const VideoCore::DiskResourceLoadCallback& callback, [[maybe_unused]] std::string_view content_identity, [[maybe_unused]] std::string_view game_path, [[maybe_unused]] std::string_view game_context, [[maybe_unused]] VideoCore::ShaderImportRequest* import) {}
 void RasterizerNull::InitializeChannel(Tegra::Control::ChannelState& channel) {
     CreateChannel(channel);
 }

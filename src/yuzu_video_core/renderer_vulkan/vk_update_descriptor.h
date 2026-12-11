@@ -81,6 +81,14 @@ public:
         payload.Append(texel_buffer);
     }
 
+    void AddEntry(const DescriptorUpdateEntry& entry) {
+        payload.Append(entry);
+    }
+
+    void AddEntries(std::span<const DescriptorUpdateEntry> entries) {
+        payload.AppendSpan(entries);
+    }
+
 private:
     const Device& device;
     Scheduler& scheduler;

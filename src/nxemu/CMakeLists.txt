@@ -14,10 +14,22 @@ if(NXEMU_BUILD_UI_SETTINGS_TESTS)
     target_link_libraries(nxemu_ui_settings_tests PRIVATE nxemu_core common yuzu_common)
     add_test(NAME nxemu_ui_settings COMMAND nxemu_ui_settings_tests)
     set_property(TEST nxemu_ui_settings APPEND PROPERTY LABELS linux_ci)
+
+    add_executable(nxemu_cli_options_tests
+        cli_options_tests.cpp
+        cli_options.cpp
+        cli_options.h)
+    target_include_directories(nxemu_cli_options_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
+    target_link_libraries(nxemu_cli_options_tests PRIVATE nxemu_core common yuzu_common)
+    add_dependencies(nxemu_ui_settings_tests nxemu_cli_options_tests)
+    add_test(NAME nxemu_cli_options COMMAND nxemu_cli_options_tests)
+    set_property(TEST nxemu_cli_options APPEND PROPERTY LABELS linux_ci)
 endif()
 
 
 add_executable(nxemu
+    cli_options.cpp
+    cli_options.h
     main.cpp
     startup_checks.cpp
     startup_checks.h
@@ -43,7 +55,9 @@ if(WIN32)
     # A windowed application: no console, and the icon and version details
     # Explorer shows.
     set_target_properties(nxemu PROPERTIES WIN32_EXECUTABLE TRUE)
-    target_sources(nxemu PRIVATE windows/nxemu.rc)
+    # The manifest switches the process to the UTF-8 ANSI code page, so paths
+    # with non-ASCII characters work on the command line (Windows 10 1903+).
+    target_sources(nxemu PRIVATE windows/nxemu.rc windows/nxemu.manifest)
 endif()
 
 target_link_libraries(nxemu PRIVATE
@@ -57,7 +71,7 @@ target_link_libraries(nxemu PRIVATE
     ${CMAKE_DL_LIBS}
 )
 nxemu_set_app_output(nxemu)
-add_dependencies(nxemu nxemu-loader nxemu-cpu nxemu-video nxemu-os)
+add_dependencies(nxemu nxemu-loader nxemu-cpu nxemu-video nxemu-os nxemu-input)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # The bundled SDL is beside the executable.
     set_property(TARGET nxemu APPEND PROPERTY BUILD_RPATH "$ORIGIN")
@@ -117,26 +131,27 @@ if(APPLE AND NXEMU_MACOS_BUNDLE)
         "-DCPU=$<TARGET_FILE:nxemu-cpu>"
         "-DVIDEO=$<TARGET_FILE:nxemu-video>"
         "-DOS=$<TARGET_FILE:nxemu-os>"
+        "-DINPUT=$<TARGET_FILE:nxemu-input>"
         "-DMOLTENVK=${NXEMU_MOLTENVK_RUNTIME}"
         "-DSDL=$<TARGET_FILE:SDL3-shared>"
         "-DASSETS=${_nxemu_ui_assets}"
         "-DLANG_DIR=${_nxemu_lang_dir}"
         "-DUI_PACK=${_nxemu_ui_pack}"
+        "-DGAME_DEFAULTS=${CMAKE_SOURCE_DIR}/config/game_defaults.json"
         "-DMODS=${CMAKE_SOURCE_DIR}/external/nxemu-switch-mods"
         "-DCODESIGN=${NXEMU_CODESIGN}"
         "-DINSTALL_NAME_TOOL=${NXEMU_INSTALL_NAME_TOOL}"
         "-DOTOOL=${NXEMU_OTOOL}"
         "-DINFO_PLIST=${CMAKE_CURRENT_SOURCE_DIR}/macos/Info.plist.in"
         "-DICON=${_nxemu_icon}"
-        "-DSHORT_VERSION=${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_REVISION}"
-        "-DBUILD_VERSION=${VERSION_BUILD}"
+        "-DVERSION_HEADER=${VERSION_OUTPUT_DIR}/nxemu-core/version.h"
         "-DMINIMUM_MACOS=${CMAKE_OSX_DEPLOYMENT_TARGET}"
         -P "${_nxemu_bundle_script}")
     # Module-only rebuilds must refresh the app even when its own code did not change.
     # LINK_DEPENDS also covers an explicit --target nxemu build.
     set_property(TARGET nxemu APPEND PROPERTY LINK_DEPENDS
         "$<TARGET_FILE:nxemu-loader>" "$<TARGET_FILE:nxemu-cpu>"
-        "$<TARGET_FILE:nxemu-video>" "$<TARGET_FILE:nxemu-os>"
+        "$<TARGET_FILE:nxemu-video>" "$<TARGET_FILE:nxemu-os>" "$<TARGET_FILE:nxemu-input>"
         "${NXEMU_MOLTENVK_RUNTIME}" "${_nxemu_bundle_script}"
         "${CMAKE_CURRENT_SOURCE_DIR}/macos/Info.plist.in" "${_nxemu_icon}")
     add_custom_command(TARGET nxemu POST_BUILD
@@ -153,7 +168,7 @@ else()
         VERBATIM)
     include(nxemu_setup_environment)
     nxemu_setup_environment(nxemu)
-    foreach(_module nxemu-loader nxemu-cpu nxemu-video nxemu-os)
+    foreach(_module nxemu-loader nxemu-cpu nxemu-video nxemu-os nxemu-input)
         if(_module STREQUAL "nxemu-os")
             set(_folder operating_system)
         else()

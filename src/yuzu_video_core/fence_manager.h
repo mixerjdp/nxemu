@@ -25,6 +25,9 @@
 #include "yuzu_video_core/host1x/syncpoint_manager.h"
 #include "yuzu_video_core/rasterizer_interface.h"
 #include "video_settings.h"
+#if defined(__ANDROID__) && defined(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
+#include "yuzu_common/android/performance_hint.h"
+#endif
 
 namespace VideoCommon {
 
@@ -69,6 +72,20 @@ public:
         SignalFence(std::move(do_nothing));
     }
 
+    /// Run func when the last fence already queued retires, without submitting a new fence.
+    bool AttachToLastFence(std::function<void()>&& func) {
+        if constexpr (can_async_check) {
+            std::scoped_lock lock(guard);
+            if (pending_operations.empty()) {
+                return false;
+            }
+            pending_operations.back().emplace_back(std::move(func));
+            return true;
+        } else {
+            return false;
+        }
+    }
+
     void SyncOperation(std::function<void()>&& func) {
         uncommitted_operations.emplace_back(std::move(func));
     }
@@ -98,6 +115,12 @@ public:
         SignalFence(std::move(func));
     }
 
+    void SignalSyncPointPassedAtDecode(u32 value) {
+        syncpoint_manager.IncrementGuest(value);
+        std::function<void()> func([this, value] { syncpoint_manager.IncrementCompleted(value); });
+        SignalFence(std::move(func));
+    }
+
     // Explicit synchronization remains blocking at every GPU accuracy level.
     void WaitForFence() {
         // Fence submission has one GPU-thread producer; keep its waiter alive through notify_one.
@@ -112,10 +135,18 @@ public:
             TryReleasePendingFences<true>();
         }
 
+#if defined(__ANDROID__) && defined(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
+        const Common::Android::PerformanceHintWait hint_wait;
+#endif
         wait_finished.wait(false, std::memory_order_acquire);
     }
 
-    void WaitPendingFences([[maybe_unused]] bool force) {
+    void WaitPendingFences(bool force) {
+        // A guest may poll a query before submitting its next command list.
+        // The forced asynchronous path already submits a fence in WaitForFence().
+        if ((!force || !can_async_check) && query_cache.HasUnfencedReports()) {
+            SignalReference();
+        }
         if constexpr (!can_async_check) {
             TryReleasePendingFences<true>();
         } else if (force) {
@@ -182,6 +213,7 @@ private:
         // GPU fence is needed only after that work has been materialized.
         query_cache.PrepareAsyncFlushes();
         const bool should_flush = ShouldFlush();
+        const bool unprotected_image_flush = HasUnprotectedImageFlushes();
         CommitAsyncFlushes();
 
         if constexpr (can_async_check) {
@@ -192,7 +224,8 @@ private:
         // their completion signal has run inline. Only a readback or an earlier
         // delayed signal requires Normal to defer this completion signal. Where pending
         // readbacks fault on CPU access, a readback alone does not either.
-        const bool unprotected_flush = should_flush && !buffer_cache.PendingDownloadsProtected();
+        const bool unprotected_flush =
+            should_flush && (!buffer_cache.PendingDownloadsProtected() || unprotected_image_flush);
         const bool delay_fence = force_delay || Settings::IsGpuReadbackExact() ||
                                  unprotected_flush || pending_delayed_fences != 0;
 
@@ -201,7 +234,7 @@ private:
             pending_operations.empty() && !fence_in_flight;
 
         if (can_complete_stub_inline) {
-            auto operations = std::move(uncommitted_operations);
+            std::deque<std::function<void()>> operations = std::move(uncommitted_operations);
             if (func) {
                 operations.emplace_back(std::move(func));
             }
@@ -214,7 +247,7 @@ private:
 
             // Retire the logical flush slot inline when no older fence exists.
             PopAsyncFlushes();
-            for (auto& operation : operations) {
+            for (std::function<void()>& operation : operations) {
                 operation();
             }
             rasterizer.InvalidateGPUCache();
@@ -273,11 +306,11 @@ private:
                 }
             }
             PopAsyncFlushes();
-            auto operations = std::move(pending_operations.front());
+            std::deque<std::function<void()>> operations = std::move(pending_operations.front());
             pending_operations.pop_front();
-            auto* waiter = pending_waiters.front();
+            std::atomic<bool>* waiter = pending_waiters.front();
             pending_waiters.pop_front();
-            for (auto& operation : operations) {
+            for (std::function<void()>& operation : operations) {
                 operation();
             }
             {
@@ -324,7 +357,7 @@ private:
                 WaitFence(current_fence);
             }
             PopAsyncFlushes();
-            for (auto& operation : current_operations) {
+            for (std::function<void()>& operation : current_operations) {
                 operation();
             }
             {
@@ -356,12 +389,22 @@ private:
                query_cache.HasUncommittedFlushes();
     }
 
+    bool HasUnprotectedImageFlushes() const {
+        std::scoped_lock lock{texture_cache.mutex};
+        return texture_cache.HasUnprotectedUncommittedFlushes();
+    }
+
     void PopAsyncFlushes() {
         {
-            std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
+            std::scoped_lock lock{texture_cache.mutex};
             texture_cache.PopAsyncFlushes();
+        }
+        {
+            std::scoped_lock lock{buffer_cache.mutex};
             buffer_cache.PopAsyncFlushes();
         }
+        // Page protection changes, out of the mutex the CPU threads wait for
+        buffer_cache.ApplyQueuedReleases();
         query_cache.PopAsyncFlushes();
     }
 

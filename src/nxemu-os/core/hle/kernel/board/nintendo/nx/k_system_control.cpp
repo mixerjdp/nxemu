@@ -5,6 +5,7 @@
 
 #include "os_settings.h"
 #include "yuzu_common/literals.h"
+#include "yuzu_common/random_seed.h"
 #include "core/hle/kernel/board/nintendo/nx/k_system_control.h"
 #include "core/hle/kernel/board/nintendo/nx/secure_monitor.h"
 #include "core/hle/kernel/k_memory_manager.h"
@@ -186,29 +187,32 @@ u64 GenerateUniformRange(u64 min, u64 max, F f) {
 } // Anonymous namespace
 
 u64 KSystemControl::GenerateRandomU64() {
-    std::random_device device;
-    std::mt19937 gen(device());
-    std::uniform_int_distribution<u64> distribution(1, std::numeric_limits<u64>::max());
-    return distribution(gen);
+    // Seeding an engine from std::random_device on each call made every value the same when the
+    // device is deterministic, and the ASLR search that retries until a candidate fits never ended
+    u64 value;
+    do {
+        value = Common::RandomU64();
+    } while (value == 0);
+    return value;
 }
 
 u64 KSystemControl::GenerateRandomRange(u64 min, u64 max) {
     return GenerateUniformRange(min, max, GenerateRandomU64);
 }
 
-size_t KSystemControl::CalculateRequiredSecureMemorySize(size_t size, u32 pool) {
-    if (pool == static_cast<u32>(KMemoryManager::Pool::Applet)) {
-        return 0;
-    } else {
-        // return KSystemControlBase::CalculateRequiredSecureMemorySize(size, pool);
-        return size;
-    }
+size_t KSystemControl::CalculateRequiredSecureMemorySize(size_t size,
+                                                         [[maybe_unused]] u32 pool) {
+    // The real kernel charges nothing for applets: their secure memory is a region reserved
+    // at boot. Here it comes from the applet pool, so it counts against the process limit
+    // like the secure memory of the other pools.
+    return size;
 }
 
 Result KSystemControl::AllocateSecureMemory(KernelCore& kernel, KVirtualAddress* out, size_t size,
                                             u32 pool) {
-    // Applet secure memory is handled separately.
-    UNIMPLEMENTED_IF(pool == static_cast<u32>(KMemoryManager::Pool::Applet));
+    // The real kernel hands applets a region reserved at boot. Here the applet's
+    // secure memory comes from the applet pool instead; it is freed when the
+    // applet exits, so applets can be launched again.
 
     // Ensure the size is aligned.
     const size_t alignment =
@@ -235,8 +239,7 @@ Result KSystemControl::AllocateSecureMemory(KernelCore& kernel, KVirtualAddress*
 
 void KSystemControl::FreeSecureMemory(KernelCore& kernel, KVirtualAddress address, size_t size,
                                       u32 pool) {
-    // Applet secure memory is handled separately.
-    UNIMPLEMENTED_IF(pool == static_cast<u32>(KMemoryManager::Pool::Applet));
+    // Applet secure memory comes from the applet pool, see AllocateSecureMemory.
 
     // Ensure the size is aligned.
     const size_t alignment =

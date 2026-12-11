@@ -1,7 +1,7 @@
 #include "sdl_input.h"
 
 #include <nxemu-module-spec/input.h>
-#include <nxemu-module-spec/operating_system.h>
+#include <nxemu-module-spec/input.h>
 
 namespace {
 
@@ -69,6 +69,12 @@ SDL_Keycode UsKeycode(SDL_Scancode scancode)
         return SDLK_1 + int(scancode - SDL_SCANCODE_1);
     switch (scancode)
     {
+    case SDL_SCANCODE_RETURN: return SDLK_RETURN;
+    case SDL_SCANCODE_ESCAPE: return SDLK_ESCAPE;
+    case SDL_SCANCODE_BACKSPACE: return SDLK_BACKSPACE;
+    case SDL_SCANCODE_TAB: return SDLK_TAB;
+    case SDL_SCANCODE_SPACE: return SDLK_SPACE;
+    case SDL_SCANCODE_DELETE: return SDLK_DELETE;
     case SDL_SCANCODE_0: return SDLK_0;
     case SDL_SCANCODE_SEMICOLON: return SDLK_SEMICOLON;
     case SDL_SCANCODE_EQUALS: return SDLK_EQUALS;
@@ -90,9 +96,38 @@ bool Printed(int virtualKey)
     return (virtualKey >= 'A' && virtualKey <= 'Z') || (virtualKey >= '0' && virtualKey <= '9') || (virtualKey >= 0xba && virtualKey <= 0xc0) ||
            (virtualKey >= 0xdb && virtualKey <= 0xde);
 }
+
+int SwitchModifiers(SDL_Keymod mod)
+{
+    struct ModifierBit
+    {
+        SDL_Keymod sdl;
+        KeyboardModifier modifier;
+    };
+    static const ModifierBit kModifiers[] = {
+        {SDL_KMOD_LCTRL, KeyboardModifier::LeftControl},
+        {SDL_KMOD_LSHIFT, KeyboardModifier::LeftShift},
+        {SDL_KMOD_LALT, KeyboardModifier::LeftAlt},
+        {SDL_KMOD_LGUI, KeyboardModifier::LeftMeta},
+        {SDL_KMOD_RCTRL, KeyboardModifier::RightControl},
+        {SDL_KMOD_RSHIFT, KeyboardModifier::RightShift},
+        {SDL_KMOD_RALT, KeyboardModifier::RightAlt},
+        {SDL_KMOD_RGUI, KeyboardModifier::RightMeta},
+        {SDL_KMOD_CAPS, KeyboardModifier::CapsLock},
+        {SDL_KMOD_SCROLL, KeyboardModifier::ScrollLock},
+        {SDL_KMOD_NUM, KeyboardModifier::NumLock},
+    };
+    int modifiers = 0;
+    for (const ModifierBit & bit : kModifiers)
+    {
+        if ((mod & bit.sdl) != 0)
+            modifiers |= 1 << int(bit.modifier);
+    }
+    return modifiers;
+}
 } // namespace
 
-void ForwardKeyboardEvent(const SDL_KeyboardEvent& event, IOperatingSystem& os)
+void ForwardKeyboardEvent(const SDL_KeyboardEvent& event, IInputHost& input)
 {
     if (event.repeat)
         return;
@@ -100,10 +135,27 @@ void ForwardKeyboardEvent(const SDL_KeyboardEvent& event, IOperatingSystem& os)
     if (scancode == 0 || scancode >= static_cast<uint32_t>(KeyboardKey::NumKeyboardKeys))
         return;
     const int virtual_key = VirtualKey(UsKeycode(event.scancode));
+    const int modifiers = SwitchModifiers(event.mod);
     if (event.type == SDL_EVENT_KEY_DOWN)
-        os.KeyboardKeyPress(0, int(scancode), virtual_key);
+        input.KeyboardKeyPress(modifiers, int(scancode), virtual_key);
     else if (event.type == SDL_EVENT_KEY_UP)
-        os.KeyboardKeyRelease(0, int(scancode), virtual_key);
+        input.KeyboardKeyRelease(modifiers, int(scancode), virtual_key);
+}
+
+bool IsTouchMouseEvent(const SDL_Event& event)
+{
+    switch (event.type)
+    {
+    case SDL_EVENT_MOUSE_MOTION:
+        return event.motion.which == SDL_TOUCH_MOUSEID;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        return event.button.which == SDL_TOUCH_MOUSEID;
+    case SDL_EVENT_MOUSE_WHEEL:
+        return event.wheel.which == SDL_TOUCH_MOUSEID;
+    default:
+        return false;
+    }
 }
 
 std::string VirtualKeyName(int virtualKey)

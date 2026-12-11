@@ -13,6 +13,7 @@
 #include "yuzu_video_core/dma_pusher.h"
 #include "yuzu_video_core/host1x/host1x.h"
 #include "yuzu_video_core/video_core.h"
+#include "yuzu_video_core/gpu_time_status.h"
 #include "yuzu_video_core/presentation_status.h"
 #include "yuzu_video_core/gpu.h"
 #include "yuzu_video_core/renderer_base.h"
@@ -22,10 +23,10 @@
 #include "yuzu_video_core/textures/decoders.h"
 #include "yuzu_common/polyfill_thread.h"
 #include "yuzu_common/settings.h"
-#include "yuzu_common/scope_exit.h"
 #include "nxemu-video/video_settings.h"
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <cstring>
 #include <algorithm>
@@ -35,24 +36,69 @@
 
 extern IModuleSettings * g_settings;
 
+namespace
+{
+std::string TextOrEmpty(const char * value)
+{
+    return value ? std::string(value) : std::string();
+}
+
+std::filesystem::path Utf8PathOrEmpty(const char * value)
+{
+    return std::filesystem::u8path(TextOrEmpty(value));
+}
+
+void NotifyDiskCacheProgress(VideoCore::LoadCallbackStage stage, std::size_t value, std::size_t total)
+{
+    if (g_settings == nullptr)
+    {
+        return;
+    }
+    int stage_int = -1;
+    switch (stage)
+    {
+    case VideoCore::LoadCallbackStage::Prepare:
+        stage_int = 0;
+        break;
+    case VideoCore::LoadCallbackStage::Build:
+        stage_int = 1;
+        break;
+    case VideoCore::LoadCallbackStage::Complete:
+        stage_int = 2;
+        break;
+    case VideoCore::LoadCallbackStage::ReadProfile:
+        stage_int = 3;
+        break;
+    case VideoCore::LoadCallbackStage::ImportProfile:
+        stage_int = 4;
+        break;
+    case VideoCore::LoadCallbackStage::BuildProfile:
+        stage_int = 5;
+        break;
+    }
+    g_settings->SetInt(NXCoreSetting::DiskCacheLoadStage, stage_int);
+    g_settings->SetInt(NXCoreSetting::DiskCacheLoadCurrent, static_cast<int32_t>(value));
+    g_settings->SetInt(NXCoreSetting::DiskCacheLoadTotal, static_cast<int32_t>(total));
+    g_settings->SetInt(NXCoreSetting::DiskCacheLoadTick, g_settings->GetInt(NXCoreSetting::DiskCacheLoadTick) + 1);
+}
+} // namespace
+
 bool VideoManager::ProcessShaderProfile(const ShaderProfileTask & task, IShaderProfileProgress & progress,
                                         ShaderProfileResult & result, char * error, uint32_t error_size)
 {
     try
     {
-        const auto text = [](const char * value) { return value ? std::string(value) : std::string(); };
-        const auto path = [&](const char * value) { return std::filesystem::u8path(text(value)); };
         if (!task.title_id || !task.profile || !task.game_root) throw std::runtime_error("Missing shader profile task inputs");
         if (task.importing)
         {
             if(!progress.ProfileProgress("profile",0,1))throw std::runtime_error("Shader profile operation cancelled");
-            const auto metadata=VideoCommon::ShaderProfile::Inspect(path(task.profile),task.title_id);
+            const VideoCommon::ShaderProfile::ProfileInspection metadata=VideoCommon::ShaderProfile::Inspect(Utf8PathOrEmpty(task.profile),task.title_id);
             if(!progress.ProfileProgress("profile",1,1))throw std::runtime_error("Shader profile operation cancelled");
             result.graphics=metadata.graphics;result.compute=metadata.compute;
             result.unresolved=metadata.unresolved;result.bytes=metadata.bytes;
             result.programs=metadata.programs;result.environments=metadata.environments;
             result.versions=metadata.versions;
-            if(const auto context=text(task.context);!context.empty())
+            if(const std::string context=TextOrEmpty(task.context);!context.empty())
                 result.context_match=metadata.primary_context==context?2U:
                     std::find(metadata.contexts.begin(),metadata.contexts.end(),context)!=metadata.contexts.end()?1U:0U;
             // The reader limits each text to its buffer; the copies always fit.
@@ -60,39 +106,45 @@ bool VideoManager::ProcessShaderProfile(const ShaderProfileTask & task, IShaderP
             std::snprintf(result.revision,sizeof(result.revision),"%s",metadata.revision.c_str());
             std::snprintf(result.note,sizeof(result.note),"%s",metadata.note.c_str());
             result.full_game=metadata.full_game;
+            result.synthetic=metadata.synthetic;result.played=metadata.played;
             std::string targets;
-            for(const auto& version:metadata.targets)
-                if(const auto text=VideoCommon::ShaderProfile::GameVersionText(version);!text.empty()&&targets.size()+text.size()+1<sizeof(result.targets))
+            for(const VideoCommon::ShaderProfile::GameVersion& version:metadata.targets)
+                if(const std::string text=VideoCommon::ShaderProfile::GameVersionText(version);!text.empty()&&targets.size()+text.size()+1<sizeof(result.targets))
                     targets+=(targets.empty()?"":"\n")+text;
             std::snprintf(result.targets,sizeof(result.targets),"%s",targets.c_str());
             return true;
         }
         VideoCommon::ShaderProfile::ExportOptions options;
-        options.cache = path(task.cache);
-        options.recording = path(task.recording);
+        options.cache = Utf8PathOrEmpty(task.cache);
+        options.recording = Utf8PathOrEmpty(task.recording);
         options.context = VideoCommon::ShaderProfile::RecordingContext(options.recording);
         if (!VideoCommon::ShaderProfile::ValidContext(options.context))
             throw std::runtime_error("Play and stop this base/update with identified game content before exporting a profile");
-        options.game_root = path(task.game_root);
-        options.output = path(task.profile);
-        options.index = path(task.index);
+        options.game_root = Utf8PathOrEmpty(task.game_root);
+        options.output = Utf8PathOrEmpty(task.profile);
+        options.index = Utf8PathOrEmpty(task.index);
         options.title_id = task.title_id;
-        options.base = text(task.base);
-        options.update = text(task.update);
+        options.base = TextOrEmpty(task.base);
+        options.update = TextOrEmpty(task.update);
         options.automatic_sources = true;
-        options.label = text(task.label);
-        options.previous = path(task.previous);
-        options.revision = text(task.revision);
-        options.note = text(task.note);
+        options.label = TextOrEmpty(task.label);
+        options.previous = Utf8PathOrEmpty(task.previous);
+        options.revision = TextOrEmpty(task.revision);
+        options.note = TextOrEmpty(task.note);
         options.full_game = task.full_game;
+        options.drop_unconfirmed = !task.keep_unconfirmed;
         options.compact = task.compact;
         options.allow_partial = true;
         options.progress = [&](const char * phase, u64 done, u64 total) { return progress.ProfileProgress(phase, done, total); };
-        const auto r = VideoCommon::ShaderProfile::Export(options);
+        const VideoCommon::ShaderProfile::ExportReport r = VideoCommon::ShaderProfile::Export(options);
         result = {r.programs, r.environments, r.graphics, r.compute, r.unresolved, r.missing, r.reused, r.bytes, r.seconds};
         result.inherited = r.inherited;
         result.dropped_recipes = r.dropped_recipes;
         result.dropped_versions = r.dropped_versions;
+        result.dropped_unconfirmed = r.dropped_unconfirmed;
+        if (r.dropped_unrepresentable)
+            LOG_WARNING(Render, "Shader export left out {} recipes whose guest state has no register form",
+                        r.dropped_unrepresentable);
         result.versions = r.versions;
         result.previous = r.previous == VideoCommon::ShaderProfile::ExportReport::Previous::Merged ? ShaderProfilePrevious::Merged
             : r.previous == VideoCommon::ShaderProfile::ExportReport::Previous::Unreadable ? ShaderProfilePrevious::Unreadable
@@ -138,6 +190,9 @@ struct VideoManager::Impl
         if (m_gpuCore)
         {
             m_gpuCore->WaitForComposite();
+            // Stop GPU workers and release sync-operation waiters before OS shutdown
+            // waits for guest threads to terminate.
+            m_gpuCore->Shutdown();
         }
     }
 
@@ -163,7 +218,10 @@ struct VideoManager::Impl
 
     Vulkan::Display * EnsureDisplay()
     {
-        if (m_display || videoSettings.renderer_backend != RendererBackend::Vulkan)
+        // The Metal renderer shows its frames through the Vulkan display too: the
+        // display owns the window and draws the interface.
+        if (m_display || (videoSettings.renderer_backend != RendererBackend::Vulkan &&
+                          videoSettings.renderer_backend != RendererBackend::Metal))
         {
             return m_display.get();
         }
@@ -201,81 +259,78 @@ struct VideoManager::Impl
             g_settings->SetInt(NXCoreSetting::GpuInitializationState, (int32_t)GpuInitializationState::Failed);
             return;
         }
+        LOG_INFO(Render, "GPU accuracy features: {}", Settings::DescribeGpuAccuracy());
         m_initStop = std::stop_source{};
-        m_init = std::async(std::launch::async, [this, stop_token = m_initStop.get_token()]() {
-            const auto notify_disk_cache_progress = [](VideoCore::LoadCallbackStage stage, std::size_t value, std::size_t total) {
-                if (g_settings == nullptr)
-                {
-                    return;
-                }
-                int stage_int = -1;
-                switch (stage)
-                {
-                case VideoCore::LoadCallbackStage::Prepare:
-                    stage_int = 0;
-                    break;
-                case VideoCore::LoadCallbackStage::Build:
-                    stage_int = 1;
-                    break;
-                case VideoCore::LoadCallbackStage::Complete:
-                    stage_int = 2;
-                    break;
-                case VideoCore::LoadCallbackStage::ReadProfile:
-                    stage_int = 3;
-                    break;
-                case VideoCore::LoadCallbackStage::ImportProfile:
-                    stage_int = 4;
-                    break;
-                case VideoCore::LoadCallbackStage::BuildProfile:
-                    stage_int = 5;
-                    break;
-                }
-                g_settings->SetInt(NXCoreSetting::DiskCacheLoadStage, stage_int);
-                g_settings->SetInt(NXCoreSetting::DiskCacheLoadCurrent, static_cast<int32_t>(value));
-                g_settings->SetInt(NXCoreSetting::DiskCacheLoadTotal, static_cast<int32_t>(total));
-                g_settings->SetInt(NXCoreSetting::DiskCacheLoadTick, g_settings->GetInt(NXCoreSetting::DiskCacheLoadTick) + 1);
+        // An import session loads the game only to import its shaders.
+        std::string import_file = g_settings->GetString(NXCoreSetting::ShaderImportFile);
+        g_settings->SetString(NXCoreSetting::ShaderImportError, "");
+        g_settings->SetBool(NXCoreSetting::ShaderRecordingOff, false);
+        m_init = std::async(std::launch::async, [this, stop_token = m_initStop.get_token(), import_file = std::move(import_file)]() {
+            const bool importing = !import_file.empty();
+            VideoCore::ShaderImportRequest import_request{
+                .file = import_file,
+                .loader = &m_modules.Systemloader(),
+                .import_only = importing,
             };
-
-            notify_disk_cache_progress(VideoCore::LoadCallbackStage::Prepare, 0, 0);
+            if (!importing && (videoSettings.renderer_backend == RendererBackend::Metal ||
+                               videoSettings.renderer_backend == RendererBackend::Vulkan))
             {
-                m_gpuCore->ObtainContext();
-                SCOPE_EXIT { m_gpuCore->ReleaseContext(); };
-                if (videoSettings.use_disk_shader_cache && !stop_token.stop_requested())
-                {
-                    const u64 program_id = m_modules.OperatingSystem().GetProgramId();
-                    try {
-                        const auto content = VideoCommon::ShaderProfile::DescribeLoadedContent(m_modules.Systemloader(), program_id);
-                        if (!content.context.empty()) {
-                            const auto cache = Common::FS::GetYuzuPath(Common::FS::YuzuPath::ShaderDir) / fmt::format("{:016x}", program_id);
-                            const bool modded = content.context != content.game_context;
-                            if (!modded) try {
-                                VideoCommon::ShaderProfile::SaveProvenance(cache, content.provenance);
-                            } catch (const std::exception & error) {
-                                LOG_WARNING(Render, "Cannot save captured game version: {}", error.what());
-                            }
-                            LOG_INFO(Render, "Shader capture version: {}{} (context {})",
-                                VideoCommon::ShaderProfile::RecordedVersionLabel(content.provenance),
-                                modded ? " with ExeFS patches or cheats, not recorded" : "", content.context);
+                if (const char* path = std::getenv("NXEMU_IMPORT_NXSHADER"); path && *path)
+                    import_request.file = path;
+            }
+            NotifyDiskCacheProgress(VideoCore::LoadCallbackStage::Prepare, 0, 0);
+            if (importing && !videoSettings.use_disk_shader_cache)
+            {
+                import_request.error = "Turn on the disk shader cache to import shaders";
+            }
+            else if (videoSettings.use_disk_shader_cache && !stop_token.stop_requested())
+            {
+                const u64 program_id = m_modules.OperatingSystem().GetProgramId();
+                try {
+                    const VideoCommon::ShaderProfile::LoadedContentDescription content = VideoCommon::ShaderProfile::DescribeLoadedContent(m_modules.Systemloader(), program_id);
+                    if (!content.context.empty()) {
+                        const std::filesystem::path cache = Common::FS::GetYuzuPath(Common::FS::YuzuPath::ShaderDir) / fmt::format("{:016x}", program_id);
+                        const bool modded = content.context != content.game_context;
+                        g_settings->SetBool(NXCoreSetting::ShaderRecordingOff, modded);
+                        // Provenance describes the game's own files, which imports target even with mods.
+                        try {
+                            VideoCommon::ShaderProfile::SaveProvenance(cache, content.provenance);
+                        } catch (const std::exception & error) {
+                            LOG_WARNING(Render, "Cannot save captured game version: {}", error.what());
                         }
-                        m_gpuCore->Renderer().ReadRasterizer()->LoadDiskResources(
-                            program_id, stop_token, notify_disk_cache_progress,
-                            content.context,
-                            g_settings->GetString(NXCoreSetting::GameFile),
-                            content.game_context);
-                    } catch (const std::exception& exception) {
-                        // std::async stores exceptions in its future. If one escapes here,
-                        // Start is never called and guest GPU requests wait indefinitely.
-                        LOG_ERROR(Render, "Shader cache loading failed: {}", exception.what());
+                        LOG_INFO(Render, "Shader capture version: {}{} (context {})",
+                            VideoCommon::ShaderProfile::RecordedVersionLabel(content.provenance),
+                            modded ? " with ExeFS patches or cheats, not recorded" : "", content.context);
                     }
+                    m_gpuCore->Renderer().ReadRasterizer()->LoadDiskResources(
+                        program_id, stop_token, NotifyDiskCacheProgress,
+                        content.context,
+                        g_settings->GetString(NXCoreSetting::GameFile),
+                        content.game_context,
+                        import_request.file.empty() ? nullptr : &import_request);
+                } catch (const std::exception& exception) {
+                    // std::async stores exceptions in its future. If one escapes here,
+                    // Start is never called and guest GPU requests wait indefinitely.
+                    LOG_ERROR(Render, "Shader cache loading failed: {}", exception.what());
+                    if (importing && import_request.error.empty()) import_request.error = exception.what();
                 }
             }
-            notify_disk_cache_progress(VideoCore::LoadCallbackStage::Complete, 0, 0);
+            NotifyDiskCacheProgress(VideoCore::LoadCallbackStage::Complete, 0, 0);
 
+            if (importing && !import_request.imported && import_request.error.empty())
+            {
+                import_request.error = stop_token.stop_requested() ? "Shader import cancelled" : "No shaders were imported";
+            }
             // Even after cancellation, drain GPU calls before OS shutdown joins their callers.
             m_gpuCore->Start();
             if (!stop_token.stop_requested())
             {
-                g_settings->SetInt(NXCoreSetting::GpuInitializationState, (int32_t)GpuInitializationState::Ready);
+                if (importing)
+                {
+                    g_settings->SetString(NXCoreSetting::ShaderImportError, import_request.imported ? "" : import_request.error.c_str());
+                }
+                g_settings->SetInt(NXCoreSetting::GpuInitializationState,
+                                   (int32_t)(importing ? GpuInitializationState::Finished : GpuInitializationState::Ready));
             }
         });
     }
@@ -301,6 +356,7 @@ void VideoManager::EmulationStarting()
 {
     impl->EmulationStarting();
     VideoCore::presentation_status.Reset();
+    VideoCore::gpu_time_status.Measure(false);
 }
 
 void VideoManager::EmulationStopping(bool wait)
@@ -339,7 +395,7 @@ uint64_t VideoManager::MapBufferEx(uint32_t gmmu, uint64_t gpuAddr, uint64_t dev
     }
     // Preserve old mappings and renderer state until any readbacks complete.
     // The same guard surrounds GPU command lists and frame composition.
-    auto execution_lock = impl->m_gpuCore->LockExecution();
+    Tegra::ExecutionLock execution_lock = impl->m_gpuCore->LockExecution();
     return memory->Map(gpuAddr, deviceAddr, size, (Tegra::PTEKind)kind, isBigPages);
 }
 
@@ -353,7 +409,7 @@ uint64_t VideoManager::MapSparse(uint32_t gmmu, uint64_t gpuAddr, uint64_t size,
     }
     // Preserve old mappings and renderer state until any readbacks complete.
     // The same guard surrounds GPU command lists and frame composition.
-    auto execution_lock = impl->m_gpuCore->LockExecution();
+    Tegra::ExecutionLock execution_lock = impl->m_gpuCore->LockExecution();
     return memory->MapSparse(gpuAddr, size, isBigPages);
 }
 
@@ -367,7 +423,7 @@ void VideoManager::Unmap(uint32_t gmmu, uint64_t gpuAddr, uint64_t size)
     }
     // Preserve old mappings and renderer state until any readbacks complete.
     // The same guard surrounds GPU command lists and frame composition.
-    auto execution_lock = impl->m_gpuCore->LockExecution();
+    Tegra::ExecutionLock execution_lock = impl->m_gpuCore->LockExecution();
     memory->Unmap(gpuAddr, size);
 }
 
@@ -393,14 +449,14 @@ void VideoManager::Host1xAllocatorFree(uint32_t address, uint32_t size)
 void VideoManager::Host1xGMMUMap(uint64_t address, uint64_t virtual_address, uint64_t size)
 {
     std::scoped_lock memory_lock{impl->m_host1x->MemoryMutex()};
-    auto & gmmu = impl->m_host1x->GMMU();
+    Tegra::MemoryManager & gmmu = impl->m_host1x->GMMU();
     gmmu.Map(static_cast<GPUVAddr>(address), virtual_address, size);
 }
 
 void VideoManager::Host1xGMMUUnmap(uint64_t address, uint64_t size)
 {
     std::scoped_lock memory_lock{impl->m_host1x->MemoryMutex()};
-    auto & gmmu = impl->m_host1x->GMMU();
+    Tegra::MemoryManager & gmmu = impl->m_host1x->GMMU();
     gmmu.Unmap(static_cast<GPUVAddr>(address), size);
 }
 
@@ -584,6 +640,10 @@ void VideoManager::PushCommandBuffer(int32_t bindId, const uint32_t * commandLis
 
 RasterizerDownloadArea VideoManager::HandleRasterizerDownload(const uint8_t * pointer, uint64_t size, RasterizerDownloadArea current_area)
 {
+    if (impl == nullptr || impl->m_gpuCore == nullptr || impl->m_host1x == nullptr || pointer == nullptr || size == 0)
+    {
+        return current_area;
+    }
     thread_local Common::ScratchBuffer<u32> scratch;
     RasterizerDownloadArea area = current_area;
     impl->m_host1x->MemoryManager().ApplyOpOnPointer(pointer, scratch, [&](DAddr address) {
@@ -598,7 +658,24 @@ RasterizerDownloadArea VideoManager::HandleRasterizerDownload(const uint8_t * po
                     area.deferred || deferred};
             return;
         }
+        // Check before WaitPendingResults clears the query-only protection bit
+        const bool query_only = impl->m_gpuCore->IsReadCachedOnlyForQueryResults(address, size);
+        // Fast readback publishes a query payload before the earlier results are written
+        impl->m_gpuCore->WaitPendingResults(address, size);
+        // Buffer flush areas are preemptive: OnCPURead below won't wait for their downloads
+        if (!Settings::IsReadbackWaitSkipped() ||
+            impl->m_gpuCore->HasReadCachedProtectedDownloads()) {
+            impl->m_gpuCore->WaitProtectedBufferDownloads(address, size);
+        }
         if (area.startAddress <= address && end_address <= area.endAddress) [[likely]] {
+            return;
+        }
+        // Only query results kept the page read-cached: once the wait above resolves them
+        // (read-cached count drops to 0) or if only query results still hold it, no buffer/texture
+        // download is needed. Re-checking IsRegionReadCached closes the race where another cache
+        // adds a read-cached region while waiting.
+        if ((query_only && !impl->m_host1x->MemoryManager().IsRegionReadCached(address, size)) ||
+            impl->m_gpuCore->IsReadCachedOnlyForQueryResults(address, size)) {
             return;
         }
         area = impl->m_gpuCore->OnCPURead(address, size);
@@ -606,12 +683,30 @@ RasterizerDownloadArea VideoManager::HandleRasterizerDownload(const uint8_t * po
     return area;
 }
 
-void VideoManager::HandleRasterizerWrite(const uint8_t * pointer, uint64_t size, uint64_t * last_page, RasterizerDirtyCollect collect, void * user_data)
+void VideoManager::HandleRasterizerWrite(const uint8_t * pointer, uint64_t size, uint64_t * last_page, RasterizerDirtyCollect collect, void * user_data, bool wait_protected_downloads)
 {
+    if (impl == nullptr || impl->m_gpuCore == nullptr || impl->m_host1x == nullptr || pointer == nullptr || size == 0)
+    {
+        return;
+    }
     constexpr uint64_t page_bits = 12;
     thread_local Common::ScratchBuffer<u32> scratch;
     impl->m_host1x->MemoryManager().ApplyOpOnPointer(pointer, scratch, [&](DAddr address) {
         const uint64_t subaddress = address >> page_bits;
+        // A fence may signal before a download it protects is published: a store must land
+        // after the publication, which would otherwise copy the older GPU data over it.
+        // Deferred NCE write flushes already keep the CPU store protected by nce_flushing
+        // snapshots until GatherGPUDirtyMemory cancels overlapping downloads under cache mutexes.
+        if (wait_protected_downloads)
+        {
+            impl->m_gpuCore->WaitProtectedBufferDownloads(address, size);
+        }
+        impl->m_gpuCore->WaitInPlaceReads(address, size);
+        // Only query results keep the page cached: no cache tracks the write
+        if (impl->m_gpuCore->IsCachedOnlyForQueryResults(address, size))
+        {
+            return;
+        }
         bool do_collection = *last_page == subaddress;
         if (!do_collection) [[unlikely]]
         {
@@ -622,6 +717,14 @@ void VideoManager::HandleRasterizerWrite(const uint8_t * pointer, uint64_t size,
             }
             *last_page = subaddress;
         }
+        collect(address, size, user_data);
+    });
+}
+
+void VideoManager::HandleRasterizerCoarseWrite(const uint8_t * pointer, uint64_t size, RasterizerDirtyCollect collect, void * user_data)
+{
+    thread_local Common::ScratchBuffer<u32> scratch;
+    impl->m_host1x->MemoryManager().ApplyOpOnPointer(pointer, scratch, [&](DAddr address) {
         collect(address, size, user_data);
     });
 }
@@ -638,7 +741,7 @@ uint32_t VideoManager::HostSyncpointValue(uint32_t id)
 
 void VideoManager::HostSyncpointIncrement(uint32_t id)
 {
-    auto& syncpoints = impl->m_host1x->GetSyncpointManager();
+    Tegra::Host1x::SyncpointManager & syncpoints = impl->m_host1x->GetSyncpointManager();
     syncpoints.IncrementGuest(id);
     syncpoints.IncrementHost(id);
 }
@@ -646,6 +749,25 @@ void VideoManager::HostSyncpointIncrement(uint32_t id)
 uint32_t VideoManager::HostSyncpointRegisterAction(uint32_t fence_id, uint32_t target_value, HostActionCallback operation, uint32_t slot, void* userData)
 {
     return impl->m_host1x->GetSyncpointManager().RegisterHostAction(fence_id, target_value, [operation, userData, slot]() {
+        operation(slot, userData);
+    });
+}
+
+void VideoManager::SyncpointRegisterCompletionAction(uint32_t fence_id, uint32_t target_value, HostActionCallback operation, uint32_t slot, void * userData)
+{
+    impl->m_host1x->GetSyncpointManager().RegisterCompletionAction(fence_id, target_value, [operation, userData, slot]() {
+        operation(slot, userData);
+    });
+}
+
+bool VideoManager::IsSyncpointCompleted(uint32_t fence_id, uint32_t target_value)
+{
+    return impl->m_host1x->GetSyncpointManager().IsCompleted(fence_id, target_value);
+}
+
+void VideoManager::SyncpointRegisterGuestAction(uint32_t fence_id, uint32_t target_value, HostActionCallback operation, uint32_t slot, void * userData)
+{
+    impl->m_host1x->GetSyncpointManager().RegisterGuestAction(fence_id, target_value, [operation, userData, slot]() {
         operation(slot, userData);
     });
 }
@@ -660,14 +782,49 @@ VideoPresentationState VideoManager::GetPresentationState() {
     return VideoCore::presentation_status.Read();
 }
 
+void VideoManager::MeasureGpuTime(bool measure)
+{
+    VideoCore::gpu_time_status.Measure(measure);
+}
+
+uint64_t VideoManager::GpuTimeNs()
+{
+    return VideoCore::gpu_time_status.BusyNs();
+}
+
+const char * VideoManager::RendererName()
+{
+    return VideoCore::ActiveRendererName();
+}
+
 uint32_t VideoManager::ShadersBuilding()
 {
     if (impl != nullptr && impl->m_gpuCore != nullptr)
     {    
-        auto & shader_notify = impl->m_gpuCore->ShaderNotify();
+        VideoCore::ShaderNotify & shader_notify = impl->m_gpuCore->ShaderNotify();
         return shader_notify.ShadersBuilding();
     }
     return 0;
+}
+
+void VideoManager::ContinueShadersInBackground()
+{
+    if (impl != nullptr && impl->m_gpuCore != nullptr)
+    {
+        impl->m_gpuCore->ShaderNotify().RequestBackgroundWarmup();
+    }
+}
+
+void VideoManager::BackgroundShaderProgress(uint32_t & done, uint32_t & total)
+{
+    done = 0;
+    total = 0;
+    if (impl != nullptr && impl->m_gpuCore != nullptr)
+    {
+        const VideoCore::ShaderNotify & shader_notify = impl->m_gpuCore->ShaderNotify();
+        total = shader_notify.BackgroundWarmupTotal();
+        done = std::min(shader_notify.BackgroundWarmupDone(), total);
+    }
 }
 
 bool VideoManager::UseNvdec()
@@ -724,4 +881,51 @@ void VideoManager::InvalidateMemory(const uint8_t * pointer, uint64_t size)
     impl->m_host1x->MemoryManager().ApplyOpOnPointer(pointer, scratch, [&](DAddr address) {
         impl->m_gpuCore->InvalidateRegion(address, size);
     });
+}
+
+uint64_t VideoManager::InvalidateNceMemory(const uint8_t * pointer, uint64_t size, uint64_t max_coalesce_size)
+{
+    if (impl == nullptr || impl->m_gpuCore == nullptr || impl->m_host1x == nullptr || pointer == nullptr || size == 0)
+    {
+        return size;
+    }
+    if (max_coalesce_size <= size)
+    {
+        InvalidateMemory(pointer, size);
+        return size;
+    }
+    constexpr uint64_t page_size = Core::DEVICE_PAGESIZE;
+    constexpr DAddr device_limit = DAddr{1} << Tegra::MaxwellDeviceMemoryManager::AS_BITS;
+    uint64_t min_invalidated = max_coalesce_size;
+    bool any = false;
+    thread_local Common::ScratchBuffer<u32> scratch;
+    Tegra::MaxwellDeviceMemoryManager & device_memory = impl->m_host1x->MemoryManager();
+    device_memory.ApplyOpOnPointer(pointer, scratch, [&](DAddr address) {
+        any = true;
+        // The faulting page takes the full path, as every CPU write does
+        impl->m_gpuCore->InvalidateRegion(address, size);
+
+        // Pages after it are only guessed to be written next: drop only the buffer cache
+        // copy, never GPU-written data or another cache's pages. Stop before any page with
+        // a second device mapping (alias), because dropping only this mapping's count would
+        // make the guest page writable and skip the fault for the aliased mapping.
+        uint64_t ahead = 0;
+        while (size + ahead + page_size <= max_coalesce_size)
+        {
+            const DAddr next_addr = address + size + ahead;
+            const uint8_t * const next_ptr = pointer + size + ahead;
+            if (next_addr >= device_limit || device_memory.GetPointer<u8>(next_addr) != next_ptr ||
+                !device_memory.HasSingleDeviceMapping(next_ptr, next_addr))
+            {
+                break;
+            }
+            ahead += page_size;
+        }
+        if (ahead != 0)
+        {
+            ahead = impl->m_gpuCore->InvalidateRegionAhead(address + size, ahead);
+        }
+        min_invalidated = std::min(min_invalidated, size + ahead);
+    });
+    return any ? min_invalidated : size;
 }

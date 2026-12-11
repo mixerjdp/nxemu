@@ -18,6 +18,8 @@ struct Profile {
     bool disable_uniform_buffer_descriptor_aliasing{};
     bool support_int8{};
     bool support_int16{};
+    bool support_storage_buffer_8bit{};
+    bool support_storage_buffer_16bit{};
     bool support_int64{};
     bool support_vertex_instance_id{};
     bool support_float_controls{};
@@ -44,13 +46,6 @@ struct Profile {
     bool support_derivative_control{};
     bool support_geometry_shader_passthrough{};
     bool support_native_ndc{};
-    bool support_gl_nv_gpu_shader_5{};
-    bool support_gl_amd_gpu_shader_half_float{};
-    bool support_gl_texture_shadow_lod{};
-    bool support_gl_warp_intrinsics{};
-    bool support_gl_variable_aoffi{};
-    bool support_gl_sparse_textures{};
-    bool support_gl_derivative_control{};
     bool support_scaled_attributes{};
     bool support_multi_viewport{};
     bool support_geometry_streams{};
@@ -80,14 +75,6 @@ struct Profile {
     bool has_broken_signed_operations{};
     /// Float controls break when fp16 is enabled
     bool has_broken_fp16_float_controls{};
-    /// Dynamic vec4 indexing is broken on some OpenGL drivers
-    bool has_gl_component_indexing_bug{};
-    /// The precise type qualifier is broken in the fragment stage of some drivers
-    bool has_gl_precise_bug{};
-    /// Some drivers do not properly support floatBitsToUint when used on cbufs
-    bool has_gl_cbuf_ftou_bug{};
-    /// Some drivers poorly optimize boolean variable references
-    bool has_gl_bool_ref_bug{};
     /// NoContraction makes fragment and compute shaders much slower to build
     bool has_slow_fragment_no_contraction{};
     /// Large global-memory dispatch helpers make Metal register allocation pathological when inlined.
@@ -99,8 +86,6 @@ struct Profile {
     /// Some Qualcomm drivers miscompile SPIR-V's subgroup shuffle with a nonuniform lane index.
     bool has_broken_spirv_subgroup_shuffle{};
     u32 max_subgroup_size{};
-
-    u32 gl_max_compute_smem_size{};
 
     /// Maxwell and earlier nVidia architectures have broken robust support
     bool has_broken_robust{};
@@ -121,6 +106,14 @@ struct Profile {
 
     /// Compute shaders mark the device pages they write in storage and image buffers
     bool track_storage_writes{};
+
+    bool SupportsNativeStorage8Bit() const {
+        return support_int8 && support_storage_buffer_8bit && support_descriptor_aliasing;
+    }
+
+    bool SupportsNativeStorage16Bit() const {
+        return support_int16 && support_storage_buffer_16bit && support_descriptor_aliasing;
+    }
 
     bool SupportsUniformBufferDescriptorAliasing() const {
         return support_descriptor_aliasing && !disable_uniform_buffer_descriptor_aliasing;

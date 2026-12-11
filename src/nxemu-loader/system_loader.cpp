@@ -1,6 +1,7 @@
 #include "system_loader.h"
+#include "core/loader/nx.h"
 #include "core/file_sys/vfs/backing_read_traffic.h"
-#include <nxemu-module-spec/application_control_data.h>
+#include <nxemu-module-spec/system_loader.h>
 #include "core/core.h"
 #include "core/file_sys/card_image.h"
 #include "core/file_sys/common_funcs.h"
@@ -25,6 +26,7 @@
 #include "loader_settings.h"
 #include "loader_settings_identifiers.h"
 #include "rom_info.h"
+#include "yuzu_common/hex_util.h"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -33,6 +35,9 @@
 #include <cstring>
 #include <cstdio>
 #include <filesystem>
+#include <mutex>
+#include <optional>
+#include <span>
 #include <nxemu-core/settings/identifiers.h>
 #include <yuzu_common/fs/fs.h>
 #include <yuzu_common/fs/filesystem_interfaces.h>
@@ -65,6 +70,7 @@ const char * const kSupportedGameExtensions[] = {
     "nsp",
     "dxci",
     "dnsp",
+    "nx",
     "nro",
 };
 constexpr uint32_t kSupportedGameExtensionCount = (uint32_t)(sizeof(kSupportedGameExtensions) / sizeof(kSupportedGameExtensions[0]));
@@ -114,6 +120,18 @@ private:
 
 struct Systemloader::Impl
 {
+    struct CheatTarget
+    {
+        uint64_t title_id;
+        uint64_t process_id;
+        std::array<uint8_t, 32> build_id;
+        uint64_t main_address;
+        uint64_t main_size;
+    };
+    std::optional<CheatTarget> cheat_target;
+    // Taken by the loading thread and by the UI thread (reload and switches)
+    std::mutex cheat_mutex;
+
     struct PreparedRom
     {
         std::string fileName;
@@ -138,6 +156,11 @@ struct Systemloader::Impl
     ~Impl()
     {
         m_appLoader.reset();
+    }
+
+    Loader::AppLoader_NX * NxLoader() const
+    {
+        return m_appLoader ? m_appLoader->AsNx() : nullptr;
     }
 
     FileSys::VirtualFile m_file;
@@ -205,9 +228,154 @@ bool Systemloader::LoadRom(const char * fileName, uint64_t program_id, int32_t p
     return PrepareRom(fileName, program_id, program_index, previous_program_index, launch_type) && StartPreparedRom();
 }
 
+void Systemloader::SetCheatTarget(uint64_t title_id, uint64_t process_id,
+                                  const std::array<uint8_t, 32> & build_id,
+                                  uint64_t main_address, uint64_t main_size)
+{
+    {
+        std::scoped_lock lock{impl->cheat_mutex};
+        impl->cheat_target = Impl::CheatTarget{title_id, process_id, build_id, main_address, main_size};
+    }
+    LoadCheats(false);
+}
+
+bool Systemloader::ReloadCheats()
+{
+    LOG_INFO(Loader, "Reloading the cheat files");
+    return LoadCheats(true);
+}
+
+namespace
+{
+std::string CheatKeyPrefix(const std::array<uint8_t, 32> & build_id, std::string_view source)
+{
+    return Common::HexToString(std::span{build_id}.first<8>()) + "/" + std::string(source) + "/";
+}
+
+std::string CheatSourceName(const FileSys::VirtualFile & file)
+{
+    // <mod>/cheats/<build id>.txt: the mod folder names the file in the saved state
+    const FileSys::VirtualDir cheats = file->GetContainingDirectory();
+    const FileSys::VirtualDir mod = cheats != nullptr ? cheats->GetParentDirectory() : nullptr;
+    return mod != nullptr ? mod->GetName() : file->GetName();
+}
+} // namespace
+
+bool Systemloader::SetCheatEnabled(uint32_t id, bool enabled)
+{
+    std::scoped_lock lock{impl->cheat_mutex};
+    if (!impl->cheat_target)
+    {
+        return false;
+    }
+    struct Found
+    {
+        uint32_t id;
+        std::optional<std::pair<std::string, std::string>> cheat;
+    } found{id, std::nullopt};
+    impl->m_modules.OperatingSystem().VisitCheats(
+        [](uint32_t cheat_id, const char * source, const char * name, bool, void * context) {
+            Found & search = *static_cast<Found *>(context);
+            if (cheat_id == search.id)
+            {
+                search.cheat.emplace(source, name);
+            }
+        }, &found);
+    if (!found.cheat || !impl->m_modules.OperatingSystem().SetCheatEnabled(id, enabled))
+    {
+        return false;
+    }
+    LOG_INFO(Loader, "Cheat [{}] from {} switched {}", found.cheat->second, found.cheat->first, enabled ? "on" : "off");
+    const Impl::CheatTarget & target = *impl->cheat_target;
+    SetLoaderCheatDisabled(target.title_id, CheatKeyPrefix(target.build_id, found.cheat->first) + found.cheat->second, !enabled);
+    return true;
+}
+
+bool Systemloader::LoadCheats(bool reload)
+{
+    std::scoped_lock lock{impl->cheat_mutex};
+    if (!impl->cheat_target)
+    {
+        return false;
+    }
+    const Impl::CheatTarget & target = *impl->cheat_target;
+    const FileSys::PatchManager manager{target.title_id, GetFileSystemController(), GetContentProvider()};
+    const std::vector<FileSys::VirtualFile> files = manager.CollectCheatFiles(target.build_id);
+    struct CheatSource
+    {
+        std::string name;
+        std::string text;
+        std::string source;
+        std::string disabled;
+    };
+    const std::vector<std::string> * saved = nullptr;
+    if (const TitleIdStringListMap::const_iterator itr = loaderSettings.disabled_cheats.find(target.title_id);
+        itr != loaderSettings.disabled_cheats.end())
+    {
+        saved = &itr->second;
+    }
+    std::vector<CheatSource> sources;
+    size_t remaining = CheatFileText::MaxBatchBytes;
+    for (const FileSys::VirtualFile & file : files)
+    {
+        const size_t size = file->GetSize();
+        if (size == 0)
+        {
+            continue;
+        }
+        if (size > remaining)
+        {
+            LOG_WARNING(Loader, "Oversized cheat file {}", file->GetFullPath());
+            if (reload)
+            {
+                return false;
+            }
+            continue;
+        }
+        std::string text(size, '\0');
+        if (file->Read(reinterpret_cast<u8 *>(text.data()), size) != size)
+        {
+            LOG_WARNING(Loader, "Could not read cheat file {}", file->GetFullPath());
+            if (reload)
+            {
+                return false;
+            }
+            continue;
+        }
+        remaining -= size;
+        std::string source = CheatSourceName(file);
+        std::string disabled;
+        if (saved != nullptr)
+        {
+            const std::string prefix = CheatKeyPrefix(target.build_id, source);
+            for (const std::string & key : *saved)
+            {
+                if (key.size() > prefix.size() && key.starts_with(prefix))
+                {
+                    disabled.append(key, prefix.size()).push_back('\n');
+                }
+            }
+        }
+        sources.push_back({file->GetFullPath(), std::move(text), std::move(source), std::move(disabled)});
+    }
+    std::vector<CheatFileText> texts;
+    texts.reserve(sources.size());
+    for (const CheatSource & source : sources)
+    {
+        texts.push_back({source.name.c_str(), source.text.data(), static_cast<uint32_t>(source.text.size()),
+                         source.source.c_str(), source.disabled.c_str()});
+    }
+    return impl->m_modules.OperatingSystem().LoadCheats(target.process_id, target.build_id.data(),
+        target.main_address, target.main_size, texts.data(), static_cast<uint32_t>(texts.size()), reload);
+}
+
 bool Systemloader::PrepareRom(const char * fileName, uint64_t program_id, int32_t program_index, int32_t previous_program_index, ApplicationLaunchType launch_type)
 {
     impl->m_preparedRom.reset();
+    {
+        std::scoped_lock lock{impl->cheat_mutex};
+        impl->cheat_target.reset();
+    }
     g_settings->SetInt(NXCoreSetting::GameLoadResult, (int32_t)LoaderResultStatus::ErrorNotInitialized);
     const auto report_load_error = [](LoaderResultStatus error) {
         const char* detail = "The game could not be loaded. See the log for details.";
@@ -244,7 +412,7 @@ bool Systemloader::PrepareRom(const char * fileName, uint64_t program_id, int32_
         g_settings->SetInt(NXCoreSetting::EmulationState, (int32_t)EmulationState::Stopped);
         return false;
     }
-    impl->m_appLoader = Loader::GetLoader(*this, impl->m_file, program_id, program_index);
+    impl->m_appLoader = Loader::GetLoader(*this, impl->m_file, program_id, program_index, fileName);
     if (!impl->m_appLoader)
     {
         g_notify->DisplayError("The file format is not supported.", "Error loading file!");
@@ -331,7 +499,7 @@ bool Systemloader::PrepareRom(const char * fileName, uint64_t program_id, int32_
     impl->m_preparedRom->fileName = fileName;
     impl->m_preparedRom->title = std::move(title);
     impl->m_preparedRom->nacpData = std::move(nacp_data);
-    impl->m_preparedRom->version = pm.GetGameVersion().value_or(0);
+    impl->m_preparedRom->version = impl->NxLoader() != nullptr ? impl->NxLoader()->SelectedVersion() : pm.GetGameVersion().value_or(0);
     impl->m_preparedRom->mainThreadPriority = load_parameters->main_thread_priority;
     impl->m_preparedRom->mainThreadStackSize = load_parameters->main_thread_stack_size;
     return true;
@@ -368,6 +536,10 @@ bool Systemloader::StartPreparedRom()
     // current_process_game_card use correct StorageId
     StorageId baseGameStorageId = GetStorageIdForFrontendSlot(impl->m_contentProvider->GetSlotForEntry(impl->m_titleID, LoaderContentRecordType::Program));
     StorageId updateStorageId = GetStorageIdForFrontendSlot(impl->m_contentProvider->GetSlotForEntry(FileSys::GetUpdateTitleID(impl->m_titleID), LoaderContentRecordType::Program));
+    if (const Loader::AppLoader_NX * nx_loader = impl->NxLoader()) {
+        baseGameStorageId=StorageId::Host;
+        updateStorageId=nx_loader->UpdateSelected() ? StorageId::Host : StorageId::None;
+    }
 
     g_settings->SetInt(NXCoreSetting::GameLoadResult, (int32_t)LoaderResultStatus::Success);
     impl->m_modules.OperatingSystem().StartApplicationProcess(prepared->mainThreadPriority, prepared->mainThreadStackSize, prepared->version, baseGameStorageId, updateStorageId, prepared->nacpData.data(), (uint32_t)prepared->nacpData.size());
@@ -395,7 +567,7 @@ IRomInfo * Systemloader::RomInfo(const char * fileName, uint64_t programId, uint
         return nullptr;
     }
 
-    std::shared_ptr<Loader::AppLoader> app_loader = Loader::GetLoader(*this, file, programId, programIndex);
+    std::shared_ptr<Loader::AppLoader> app_loader = Loader::GetLoader(*this, file, programId, programIndex,fileName);
     if (!app_loader)
     {
         return nullptr;
@@ -430,6 +602,11 @@ IRomInfo * Systemloader::LoadedRomInfo()
 {
     std::unique_ptr<::RomInfo> info = std::make_unique<::RomInfo>(*this, impl->m_file, impl->m_appLoader);
     return info.release();
+}
+
+IRomInfo * Systemloader::CachedGameInfo(const char * path)
+{
+    return path != nullptr && *path != '\0' ? impl->m_gameListCache.Lookup(path) : nullptr;
 }
 
 bool Systemloader::ScanGameList(const char * const * gameDirs, const bool * scanSubfolders, uint32_t gameDirCount, IGameListScanCallback & callback)
@@ -481,6 +658,9 @@ FileSystemController & Systemloader::GetFileSystemController()
 
 FileSys::ContentProvider & Systemloader::GetContentProvider()
 {
+    if (Loader::AppLoader_NX * nx_loader = impl->NxLoader()) {
+        if (nx_loader->GetStatus()==LoaderResultStatus::Success) return nx_loader->ContentProvider(*impl->m_contentProvider);
+    }
     return *impl->m_contentProvider;
 }
 
@@ -582,11 +762,13 @@ bool Systemloader::GetActiveProgramContent(uint64_t program_id, ActiveProgramCon
     if (!impl->m_appLoader) return false;
     u64 loaded_id{};
     if (impl->m_appLoader->ReadProgramId(loaded_id) != LoaderResultStatus::Success || loaded_id != program_id) return false;
-    auto & provider = GetContentProvider();
+    if (Loader::AppLoader_NX * nx_loader = impl->NxLoader())
+        return nx_loader->ActiveContent(out);
+    FileSys::ContentProvider & provider = GetContentProvider();
     const FileSys::PatchManager pm(program_id, GetFileSystemController(), provider);
-    const auto patches = pm.GetPatches();
+    const std::vector<FileSys::Patch> patches = pm.GetPatches();
     const FileSys::Patch * active_update = nullptr;
-    for (const auto & patch : patches)
+    for (const FileSys::Patch & patch : patches)
     {
         // A mod layering files over the RomFS leaves the content unidentified. ExeFS patches and cheats
         // (60 FPS and the like) keep it identified, and are reported in code_mods.
@@ -597,18 +779,18 @@ bool Systemloader::GetActiveProgramContent(uint64_t program_id, ActiveProgramCon
         if (active_update) return false;
         active_update = &patch;
     }
-    auto base = provider.GetEntryNCA(program_id, LoaderContentRecordType::Program);
+    std::unique_ptr<FileSys::NCA> base = provider.GetEntryNCA(program_id, LoaderContentRecordType::Program);
     if (!base || base->GetStatus() != LoaderResultStatus::Success) return false;
-    if (auto control = provider.GetEntryNCA(program_id, LoaderContentRecordType::Control))
+    if (std::unique_ptr<FileSys::NCA> control = provider.GetEntryNCA(program_id, LoaderContentRecordType::Control))
     {
-        const auto metadata = FileSys::ParseControlRomFS(control->RomFS());
+        const FileSys::PatchManager::Metadata metadata = FileSys::ParseControlRomFS(control->RomFS());
         if (metadata.first) std::snprintf(out.base_version, sizeof(out.base_version), "%s", metadata.first->GetVersionString());
     }
     std::unique_ptr<FileSys::NCA> update;
     if (active_update)
     {
-        const auto update_id = program_id | 0x800;
-        const auto * manual = provider.GetManualContentProvider();
+        const uint64_t update_id = program_id | 0x800;
+        const FileSys::ManualContentProvider * manual = provider.GetManualContentProvider();
         FileSys::VirtualFile file;
         if (manual && !manual->ListUpdateVersions(update_id).empty())
         {
@@ -647,6 +829,11 @@ IFileSysNACP * Systemloader::ReadControlData()
 
 IFileSysNACP * Systemloader::GetPMControlMetadata(uint64_t programID)
 {
+    if (impl->NxLoader() != nullptr) {
+        uint64_t active=0;
+        if (impl->m_appLoader->ReadProgramId(active)!=LoaderResultStatus::Success || active!=programID) return nullptr;
+        return ReadControlData();
+    }
     const FileSys::PatchManager pm(programID, GetFileSystemController(), GetContentProvider());
     FileSys::PatchManager::Metadata metadata = pm.GetControlMetadata();
     if (metadata.first == nullptr)
@@ -656,20 +843,63 @@ IFileSysNACP * Systemloader::GetPMControlMetadata(uint64_t programID)
     return metadata.first.release();
 }
 
+namespace {
+
+// A null, zero-sized buffer queries the size. Other calls copy the complete payload.
+// The reader must report the number of bytes actually read, never its requested size.
+template <typename IconReader>
+LoaderResultStatus ReadApplicationControlData(std::span<const uint8_t> nacp, uint64_t icon_size,
+                                              IconReader&& read_icon, uint8_t* buffer, uint32_t buffer_size,
+                                              uint32_t& actual_size) {
+    actual_size = 0;
+    if (nacp.size() != ApplicationControlData::NacpSize) {
+        return LoaderResultStatus::ErrorNoControl;
+    }
+    if (icon_size > ApplicationControlData::MaxIconSize) {
+        return LoaderResultStatus::ErrorNoIcon;
+    }
+    const uint32_t size = ApplicationControlData::NacpSize + static_cast<uint32_t>(icon_size);
+    if (buffer == nullptr && buffer_size == 0) {
+        actual_size = size;
+        return LoaderResultStatus::Success;
+    }
+    if (buffer == nullptr || buffer_size < size) {
+        return LoaderResultStatus::ErrorBufferTooSmall;
+    }
+    if (icon_size != 0 && read_icon(buffer + ApplicationControlData::NacpSize, icon_size) != icon_size) {
+        return LoaderResultStatus::ErrorNoIcon;
+    }
+    std::memcpy(buffer, nacp.data(), ApplicationControlData::NacpSize);
+    actual_size = size;
+    return LoaderResultStatus::Success;
+}
+
+} // namespace
+
 LoaderResultStatus Systemloader::GetPMControlData(uint64_t program_id, uint8_t * buffer,
                                                  uint32_t buffer_size, uint32_t & actual_size)
 {
     actual_size = 0;
+    if (impl->NxLoader() != nullptr) {
+        uint64_t active=0; FileSys::NACP nacp;
+        if (impl->m_appLoader->ReadProgramId(active)!=LoaderResultStatus::Success || active!=program_id ||
+            impl->m_appLoader->ReadControlData(nacp)!=LoaderResultStatus::Success) return LoaderResultStatus::ErrorNoControl;
+        uint32_t icon_size=0;
+        impl->m_appLoader->ReadIcon(nullptr,&icon_size);
+        return ReadApplicationControlData(nacp.GetRawBytes(),icon_size,
+            [&](uint8_t* output,uint64_t size) { uint32_t capacity=static_cast<uint32_t>(size); return impl->m_appLoader->ReadIcon(output,&capacity)==LoaderResultStatus::Success ? uint64_t(capacity) : uint64_t(0); },
+            buffer,buffer_size,actual_size);
+    }
     const FileSys::PatchManager pm(program_id, GetFileSystemController(), GetContentProvider());
-    const auto metadata = pm.GetControlMetadata();
+    const FileSys::PatchManager::Metadata metadata = pm.GetControlMetadata();
     if (metadata.first == nullptr || !metadata.first->IsValid())
     {
         return LoaderResultStatus::ErrorNoControl;
     }
     static_assert(sizeof(FileSys::RawNACP) == ApplicationControlData::NacpSize);
-    const auto nacp = metadata.first->GetRawBytes();
-    const auto & icon = metadata.second;
-    return ApplicationControlData::Read(nacp, icon != nullptr ? icon->GetSize() : 0,
+    const std::vector<u8> nacp = metadata.first->GetRawBytes();
+    const FileSys::VirtualFile & icon = metadata.second;
+    return ReadApplicationControlData(nacp, icon != nullptr ? icon->GetSize() : 0,
         [&icon](uint8_t * destination, uint64_t size) {
             return icon->Read(destination, static_cast<size_t>(size), 0);
         }, buffer, buffer_size, actual_size);

@@ -13,7 +13,7 @@
 
 namespace Shader {
 
-enum class TextureQueryKind { Type, Format, Integer };
+enum class TextureQueryKind { Type, Format, Integer, Samples };
 
 /// Sizes of the bound texture (TIC) and sampler (TSC) tables.
 struct TexturePoolInfo {
@@ -34,13 +34,19 @@ public:
     // Preserve the source of a handle used only to classify a texture. Literal
     // constant folding and branch-table reads still use ReadCbufValue directly.
     [[nodiscard]] u32 ResolveTextureHandle(const TextureHandleSource& source) {
-        const u32 primary = (ReadCbufValue(source.cbuf_index, source.cbuf_offset)
-                             << source.shift_left) & source.mask;
-        const u32 secondary = source.has_secondary
-            ? ((ReadCbufValue(source.secondary_cbuf_index, source.secondary_cbuf_offset)
-                << source.secondary_shift_left) & source.secondary_mask)
-            : 0;
-        return primary | secondary | source.handle_or_bits;
+        u32 handle = ((ReadCbufValue(source.cbuf_index, source.cbuf_offset) << source.shift_left) &
+                      source.mask) |
+                     source.handle_or_bits;
+        if (source.has_secondary) {
+            handle |= (ReadCbufValue(source.secondary_cbuf_index, source.secondary_cbuf_offset)
+                       << source.secondary_shift_left) &
+                      source.secondary_mask;
+        }
+        for (const TextureHandleTerm& term : source.extra_terms) {
+            handle |= (ReadCbufValue(term.cbuf_index, term.cbuf_offset) << term.shift_left) &
+                      term.mask;
+        }
+        return handle;
     }
     [[nodiscard]] virtual u32 ReadTextureQuery(const TextureHandleSource& source, TextureQueryKind kind) {
         return QueryTextureHandle(ResolveTextureHandle(source), kind);
@@ -50,6 +56,7 @@ public:
         case TextureQueryKind::Type: return static_cast<u32>(ReadTextureType(handle));
         case TextureQueryKind::Format: return static_cast<u32>(ReadTexturePixelFormat(handle));
         case TextureQueryKind::Integer: return IsTexturePixelFormatInteger(handle);
+        case TextureQueryKind::Samples: return ReadTextureSamples(handle);
         }
         return 0;
     }
@@ -71,6 +78,10 @@ public:
     [[nodiscard]] virtual TexturePixelFormat ReadTexturePixelFormat(u32 raw_handle) = 0;
 
     [[nodiscard]] virtual bool IsTexturePixelFormatInteger(u32 raw_handle) = 0;
+
+    // Samples per texel of the bound texture. Asked only for a texture the shader queries
+    // without accessing it otherwise. One when the environment cannot tell (old caches).
+    [[nodiscard]] virtual u32 ReadTextureSamples([[maybe_unused]] u32 raw_handle) { return 1; }
 
     [[nodiscard]] virtual u32 ReadViewportTransformState() = 0;
 

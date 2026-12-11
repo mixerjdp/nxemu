@@ -5,6 +5,7 @@
 
 #include <array>
 #include <bitset>
+#include <compare>
 #include <map>
 #include <vector>
 
@@ -174,7 +175,7 @@ struct ConstantBufferDescriptor {
     u32 index;
     u32 count;
 
-    auto operator<=>(const ConstantBufferDescriptor&) const = default;
+    std::strong_ordering operator<=>(const ConstantBufferDescriptor&) const = default;
 };
 
 struct StorageBufferDescriptor {
@@ -182,8 +183,34 @@ struct StorageBufferDescriptor {
     u32 cbuf_offset;
     u32 count;
     bool is_written;
+    // Only global stores whose address is unknown at compile time may write it
+    bool untracked_writes_only;
+    // A window the host binds over memory reached through pointers loaded from a storage buffer;
+    // cbuf_offset is then the window's index
+    bool is_pointer_window{};
 
-    auto operator<=>(const StorageBufferDescriptor&) const = default;
+    std::strong_ordering operator<=>(const StorageBufferDescriptor&) const = default;
+};
+
+/// Storage buffer windows bound for global memory reached through loaded pointers
+constexpr size_t NUM_POINTER_WINDOWS = 4;
+
+/// A storage buffer, described in a constant buffer, whose contents are pointers that global
+/// memory instructions dereference
+struct PointerTableDescriptor {
+    u32 cbuf_index;
+    u32 cbuf_offset;
+
+    std::strong_ordering operator<=>(const PointerTableDescriptor&) const = default;
+};
+
+struct TextureHandleTerm {
+    u32 cbuf_index{};
+    u32 cbuf_offset{};
+    u32 shift_left{};
+    u32 mask{~0U};
+
+    std::strong_ordering operator<=>(const TextureHandleTerm&) const = default;
 };
 
 struct TextureHandleSource {
@@ -199,8 +226,10 @@ struct TextureHandleSource {
     u32 handle_or_bits{};
     u32 mask{~0U};
     u32 secondary_mask{~0U};
+    /// Additional constant-buffer words ORed into the handle beyond primary and secondary.
+    std::vector<TextureHandleTerm> extra_terms;
 
-    auto operator<=>(const TextureHandleSource&) const = default;
+    std::strong_ordering operator<=>(const TextureHandleSource&) const = default;
 };
 
 struct TextureBufferDescriptor {
@@ -216,11 +245,13 @@ struct TextureBufferDescriptor {
     u32 handle_or_bits{};
     u32 mask{~0U};
     u32 secondary_mask{~0U};
+    /// Additional constant-buffer words ORed into the handle beyond primary and secondary.
+    std::vector<TextureHandleTerm> extra_terms;
 
     /// Compact alternatives for a handle selected by a Phi or Select.
     std::vector<TextureHandleSource> sources;
 
-    auto operator<=>(const TextureBufferDescriptor&) const = default;
+    std::strong_ordering operator<=>(const TextureBufferDescriptor&) const = default;
 };
 using TextureBufferDescriptors = boost::container::small_vector<TextureBufferDescriptor, 6>;
 
@@ -234,7 +265,7 @@ struct ImageBufferDescriptor {
     u32 count;
     u32 stride; ///< Byte stride of the handle field
 
-    auto operator<=>(const ImageBufferDescriptor&) const = default;
+    std::strong_ordering operator<=>(const ImageBufferDescriptor&) const = default;
 };
 using ImageBufferDescriptors = boost::container::small_vector<ImageBufferDescriptor, 2>;
 
@@ -264,13 +295,19 @@ struct TextureDescriptor {
     u32 index_shift{};
     u32 mask{~0U};
     u32 secondary_mask{~0U};
+    /// Additional constant-buffer words ORed into the handle beyond primary and secondary.
+    std::vector<TextureHandleTerm> extra_terms;
 
     /// Finite SSA alternatives, bound as a compact array instead of the entire TIC table.
     std::vector<TextureHandleSource> sources;
 
     PixelLocalRead pixel_local_read{};
 
-    auto operator<=>(const TextureDescriptor&) const = default;
+    /// is_multisample comes from the texture bound at translation, not from the shader: the
+    /// shader only queries it. Pipelines are not keyed on it, so a later binding may differ.
+    bool samples_from_binding{};
+
+    std::strong_ordering operator<=>(const TextureDescriptor&) const = default;
 };
 using TextureDescriptors = boost::container::small_vector<TextureDescriptor, 12>;
 
@@ -287,7 +324,7 @@ struct ImageDescriptor {
     bool is_direct;
     bool is_signed{};
 
-    auto operator<=>(const ImageDescriptor&) const = default;
+    std::strong_ordering operator<=>(const ImageDescriptor&) const = default;
 };
 using ImageDescriptors = boost::container::small_vector<ImageDescriptor, 4>;
 
@@ -391,6 +428,11 @@ struct Info {
     u32 nvn_buffer_base{};
     std::bitset<NUM_NVN_STORAGE_BUFFERS> nvn_buffer_used{};
 
+    /// Storage buffers holding the pointers that global memory instructions dereference; the
+    /// pointer windows, the last storage buffers, cover what they point to
+    boost::container::static_vector<PointerTableDescriptor, 4> pointer_table_descriptors;
+    bool uses_pointer_windows{};
+
     bool requires_layer_emulation{};
     IR::Attribute emulated_layer{};
 
@@ -407,6 +449,17 @@ struct Info {
     TextureDescriptors texture_descriptors;
     ImageDescriptors image_descriptors;
 };
+
+/// Drops the pointer windows, the last storage buffers, for a program run where the host binds none
+inline void DropPointerWindows(Info& info) {
+    boost::container::static_vector<StorageBufferDescriptor, Info::MAX_SSBOS>& descs{
+        info.storage_buffers_descriptors};
+    while (!descs.empty() && descs.back().is_pointer_window) {
+        descs.pop_back();
+    }
+    info.pointer_table_descriptors.clear();
+    info.uses_pointer_windows = false;
+}
 
 inline u32 NvnStorageBufferOffset(const Info& info, size_t nvn_index) {
     return info.nvn_buffer_base +

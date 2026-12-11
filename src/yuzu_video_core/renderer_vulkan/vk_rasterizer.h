@@ -4,6 +4,9 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 
 #include <boost/container/static_vector.hpp>
 
@@ -103,6 +106,7 @@ public:
 
     void Draw(bool is_indexed, u32 instance_count) override;
     bool DrawIndirect() override;
+    bool SupportsNativeIndexedIndirect() const override;
     void DrawTexture() override;
     void Clear(u32 layer_count) override;
     void DispatchCompute() override;
@@ -111,13 +115,24 @@ public:
                VideoCommon::QueryPropertiesFlags flags, u32 payload, u32 subreport) override;
     void BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr gpu_addr, u32 size) override;
     void DisableGraphicsUniformBuffer(size_t stage, u32 index) override;
+    bool PrefetchUniform(size_t stage, u32 index, DAddr device_addr, u32 max_size,
+                         VideoCommon::UniformPrefetch& prefetch) override;
+    u64 UniformPrefetchPosition() override;
+    void ApplyUniformPrefetch(size_t stage, u32 index,
+                              const VideoCommon::UniformPrefetch& prefetch) override;
+    void ResetUniformPrefetch(u64 position) override;
     void FlushAll() override;
     void FlushRegion(DAddr addr, u64 size,
                      VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     void FlushNativeRegion(DAddr addr, u64 size) override;
     bool MayFlushSharedPage(DAddr addr, u64 size) override;
+    bool MayHaveComputeWrites(DAddr addr, u64 size) override;
+    u64 ComputeWriteEpoch() override;
     VideoCore::SharedPageAccess ObserveSharedPage(DAddr addr, u64 size) override;
     bool AwaitsProtectedDownload(DAddr addr, u64 size) override;
+    bool AwaitsProtectedBufferDownload(DAddr addr, u64 size) override;
+    bool HasReadCachedProtectedDownloads() const override;
+    void WaitProtectedBufferDownloads(DAddr addr, u64 size) override;
     bool CommitReadbacksForEarlySignal() override;
     bool HasPendingResult(DAddr addr, u64 size) override;
     void GpuWrittenResults(DAddr addr, u64 size,
@@ -129,8 +144,18 @@ public:
     void InvalidateRegion(DAddr addr, u64 size,
                           VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     void InnerInvalidation(std::span<const std::pair<DAddr, std::size_t>> sequences) override;
+    void InnerConstBufferInvalidation(
+        std::span<const std::pair<DAddr, std::size_t>> sequences) override;
     void OnCacheInvalidation(DAddr addr, u64 size) override;
+    void OnCoarseCacheInvalidation(DAddr addr, u64 size) override;
+    u64 OnCacheInvalidationAhead(DAddr addr, u64 size) override;
     bool OnCPUWrite(DAddr addr, u64 size) override;
+    bool IsCachedOnlyForQueryResults(DAddr addr, u64 size) const override;
+    bool IsReadCachedOnlyForQueryResults(DAddr addr, u64 size) const override;
+    void WaitInPlaceReads(DAddr addr, u64 size) override;
+    void ServiceInPlaceWaits() override;
+    void StopInPlaceWaits() override;
+    void OnGuestSynchronization() override;
     void InvalidateGPUCache() override;
     void UnmapMemory(DAddr addr, u64 size) override;
     void ModifyGPUMemory(size_t as_id, GPUVAddr addr, u64 size, bool preserve_contents = false) override;
@@ -139,16 +164,17 @@ public:
     void WaitForFence() override;
     void SyncOperation(std::function<void()>&& func) override;
     void SignalSyncPoint(u32 value) override;
+    void SignalSyncPointPassedAtDecode(u32 value) override;
     void SignalReference() override;
     void ReleaseFences(bool force = true) override;
-    void FlushAndInvalidateRegion(
-        DAddr addr, u64 size, VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
+    void ReleaseDrawLocks() override;
     void WaitForIdle() override;
     void FragmentBarrier() override;
     void TiledCacheBarrier() override;
     void FlushCommands() override;
     void TickFrame() override;
     bool AccelerateConditionalRendering() override;
+    bool TryFlushQueryResults(DAddr addr, u64 size) override;
     bool AccelerateSurfaceCopy(const Tegra::Engines::Fermi2D::Surface& src,
                                const Tegra::Engines::Fermi2D::Surface& dst,
                                const Tegra::Engines::Fermi2D::Config& copy_config) override;
@@ -156,7 +182,7 @@ public:
     void AccelerateInlineToMemory(GPUVAddr address, size_t copy_size,
                                   std::span<const u8> memory) override;
     void LoadDiskResources(u64 title_id, std::stop_token stop_loading,
-                           const VideoCore::DiskResourceLoadCallback& callback, std::string_view content_identity = {}, std::string_view game_path = {}, std::string_view game_context = {}) override;
+                           const VideoCore::DiskResourceLoadCallback& callback, std::string_view content_identity = {}, std::string_view game_path = {}, std::string_view game_context = {}, VideoCore::ShaderImportRequest* import = nullptr) override;
 
     void InitializeChannel(Tegra::Control::ChannelState& channel) override;
 
@@ -175,8 +201,36 @@ private:
 
     static constexpr VkDeviceSize DEFAULT_BUFFER_SIZE = 4 * sizeof(float);
 
+    enum class DrawArguments { Registers, Indirect };
+
     template <typename Func>
-    void PrepareDraw(bool is_indexed, Func&&);
+    void PrepareDraw(bool is_indexed, DrawArguments arguments, Func&&);
+
+    /// What the bindings of a draw were resolved from
+    struct DrawBindings {
+        const GraphicsPipeline* pipeline{};
+        const Tegra::Engines::Maxwell3D* maxwell3d{};
+        u64 state_generation{};
+        u64 record_epoch{};
+        u64 descriptor_epoch{};
+        u64 deleted_buffers_epoch{};
+        u64 gpu_write_epoch{};
+        u64 memory_epoch{};
+        Maxwell::PrimitiveTopology topology{};
+        bool is_indexed{};
+
+        bool operator==(const DrawBindings&) const = default;
+    };
+
+    [[nodiscard]] DrawBindings CurrentDrawBindings(const GraphicsPipeline* pipeline,
+                                                   bool is_indexed) const;
+    [[nodiscard]] bool CanKeepBindingsOf(const GraphicsPipeline* pipeline) const;
+    [[nodiscard]] bool ConfigureFromLastDraw(GraphicsPipeline* pipeline, bool is_indexed);
+    void InvalidateInner(std::span<const std::pair<DAddr, std::size_t>> sequences,
+                         bool const_buffer_uploads);
+    [[nodiscard]] bool OthersWaitForDrawLocks() const noexcept;
+    /// After the caches take a change, so a draw that sees the new epoch sees the change
+    void ChangeMemoryEpoch();
 
     void DrawVtgAsCompute(const GraphicsPipeline* pipeline);
 
@@ -212,6 +266,9 @@ private:
 
     void UpdateVertexInput(Tegra::Engines::Maxwell3D::Regs& regs);
     void RefreshVertexInput(Tegra::Engines::Maxwell3D::Regs& regs);
+
+    /// Host format of each guest vertex attribute type and size, VK_FORMAT_UNDEFINED until first used
+    std::array<VkFormat, 512> vertex_format_cache{};
 
     Tegra::GPU& gpu;
     Tegra::MaxwellDeviceMemoryManager& device_memory;
@@ -250,8 +307,31 @@ private:
     std::array<VideoCommon::ImageViewId, MAX_IMAGE_VIEWS> image_view_ids;
     boost::container::static_vector<VkSampler, MAX_TEXTURES> sampler_handles;
 
+    DrawBindings last_draw_bindings{};
+    u64 last_draw_buffer_generation{};
+    /// Only between draws: a draw owns the locks it runs under
+    bool draw_locks_kept{};
+    u32 draws_under_locks{};
+    static constexpr u32 MAX_DRAWS_UNDER_LOCKS = 64;
+    /// Unchanged by the constant buffer uploads that Maxwell3D::BufferChanges records
+    std::atomic<u64> memory_epoch{};
+
+    void WaitInPlaceTick(u64 tick);
+    /// Has the GPU thread submit `tick`, false when it stopped
+    bool RequestInPlaceSubmit(u64 tick);
+
+    std::mutex in_place_wait_mutex;
+    std::condition_variable in_place_wait_cv;
+    u64 in_place_submit_tick{};
+    bool in_place_waits_stopped{};
+    std::atomic<bool> in_place_submit_requested{};
+
     VkPipelineStageFlags image_write_stages{};
     u32 draw_counter = 0;
+    /// Render target formats the integer target mask below was taken from (8 bits each)
+    u64 last_target_formats = 0;
+    /// Render targets whose format is integer: blending is recorded off for them
+    u32 last_integer_targets = 0;
     u32 frame_draws = 0;
     u32 frame_skipped_draws = 0;
     float depth_compare_offset = 0.0f;

@@ -98,6 +98,9 @@ constexpr std::array MOLTENVK_SETTINGS{
     case Core::Frontend::WindowSystemType::Wayland:
         extensions.push_back(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
         break;
+    case Core::Frontend::WindowSystemType::X11:
+        extensions.push_back("VK_KHR_xlib_surface");
+        break;
 #endif
     default:
         LOG_ERROR(Render_Vulkan, "Presentation not supported on this platform");
@@ -139,7 +142,7 @@ void RemoveUnavailableLayers(const vk::InstanceDispatch& dld, std::vector<const 
         const auto comp = [layer](const VkLayerProperties& layer_property) {
             return std::strcmp(layer, layer_property.layerName) == 0;
         };
-        const auto it = std::ranges::find_if(*layer_properties, comp);
+        const std::vector<VkLayerProperties>::const_iterator it = std::ranges::find_if(*layer_properties, comp);
         if (it == layer_properties->end()) {
             LOG_ERROR(Render_Vulkan, "Layer {} not available, removing it", layer);
             return true;
@@ -164,7 +167,7 @@ vk::Instance CreateInstance(const Common::DynamicLibrary& library, vk::InstanceD
         LOG_ERROR(Render_Vulkan, "Failed to load Vulkan function pointers");
         throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
     }
-    const auto properties = vk::EnumerateInstanceExtensionProperties(dld);
+    const std::optional<std::vector<VkExtensionProperties>> properties = vk::EnumerateInstanceExtensionProperties(dld);
     if (!properties) {
         throw vk::Exception(VK_ERROR_EXTENSION_NOT_PRESENT);
     }

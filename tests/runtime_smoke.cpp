@@ -14,6 +14,7 @@
 #include <nxemu-core/settings/settings.h>
 #include <nxemu-core/settings/identifiers.h>
 #include <nxemu-module-spec/system_loader.h>
+#include <yuzu_common/logging/backend.h>
 
 struct Notifications final : INotification {
     void DisplayError(const char* message, const char* title) const override {
@@ -34,10 +35,16 @@ struct Window final : IRenderWindow {
     void OnFramePresented(void*, uint32_t) override { ++frames; }
 };
 int main(int argc, char** argv) {
-    if (argc != 4) { std::cerr << "Usage: runtime_smoke <repo> <isolated-user-dir> <rom>\n"; return 2; }
+    if (argc != 4 && argc != 5) { std::cerr << "Usage: runtime_smoke <repo> <isolated-user-dir> <rom> [seconds: 10..600]\n"; return 2; }
+    int seconds = 20;
+    if (argc == 5) {
+        try { seconds = std::stoi(argv[4]); }
+        catch (...) { return 2; }
+        if (seconds < 10 || seconds > 600) return 2;
+    }
     // Emulation can deadlock inside guest services; bound the whole run.
-    std::thread([] {
-        std::this_thread::sleep_for(std::chrono::seconds(90));
+    std::thread([seconds] {
+        std::this_thread::sleep_for(std::chrono::seconds(seconds + 90));
         std::cerr << "TIMEOUT: emulation did not complete the smoke window\n";
         TerminateProcess(GetCurrentProcess(), 6);
     }).detach();
@@ -67,19 +74,33 @@ int main(int argc, char** argv) {
             const bool loaded = modules.Modules().Systemloader().LoadRom(argv[3], 0, 0, -1, ApplicationLaunchType::FrontendInitiated);
             std::cout << "LoadRom=" << loaded << std::endl;
             if (loaded) {
-                const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+                const auto start = std::chrono::steady_clock::now();
+                const auto until = start + std::chrono::seconds(seconds);
+                auto next_report = start + std::chrono::seconds(10);
+                unsigned previous_frames = 0;
+                unsigned recent_frames = 0;
                 while (std::chrono::steady_clock::now() < until) {
                     MSG message;
                     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&message); DispatchMessageW(&message); }
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now >= next_report) {
+                        const unsigned current = window.frames.load();
+                        recent_frames = current - previous_frames;
+                        previous_frames = current;
+                        std::cout << "ElapsedSeconds=" << std::chrono::duration_cast<std::chrono::seconds>(now - start).count()
+                                  << " PresentedFrames=" << current << " FramesSinceReport=" << recent_frames << std::endl;
+                        next_report += std::chrono::seconds(10);
+                    }
                     Sleep(10);
                 }
                 const bool running = settings.GetBool(NXCoreSetting::EmulationRunning);
                 const unsigned frames = window.frames.load();
                 std::cout << "EmulationRunning=" << running << " PresentedFrames=" << frames << std::endl;
-                result = running && frames > 0 ? 0 : 7;
+                result = running && frames > 0 && (frames > previous_frames || recent_frames > 0) ? 0 : 7;
             } else result = 5;
             // The verdict is already printed; emulation threads can deadlock while modules
             // shut down, so skip teardown and terminate without DLL detach.
+            Common::Log::Stop(); // Flush runtime evidence before bypassing DLL teardown.
             std::cout.flush();
             TerminateProcess(GetCurrentProcess(), result);
         }

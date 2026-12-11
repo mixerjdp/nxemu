@@ -15,10 +15,9 @@ using u8 = std::uint8_t;
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 using DAddr = u64;
-namespace Settings {
-bool high = true;
-bool IsGPULevelHigh() { return high; }
-}
+struct {
+    bool accurate_conditional_rendering = true;
+} videoSettings;
 namespace VideoCommon {
 struct LookupData { DAddr address; void* found_query; };
 enum class ObtainBufferSynchronize { FullSynchronize, NoSynchronize };
@@ -29,6 +28,8 @@ void Check(bool ok, const char* message) {
 }
 struct Commands {
     bool running{};
+    bool transform_feedback_running{};
+    unsigned render_pass{1}, conditional_render_pass{};
     unsigned begins{}, ends{}, resolves{};
     VkConditionalRenderingFlagsEXT flags{};
 };
@@ -37,12 +38,15 @@ struct CommandBuffer {
     Commands& commands;
     void BeginConditionalRenderingEXT(const VkConditionalRenderingBeginInfoEXT& info) {
         Check(!commands.running, "nested conditional begin");
+        commands.conditional_render_pass = commands.render_pass;
         commands.running = true;
         ++commands.begins;
         commands.flags = info.flags;
     }
     void EndConditionalRenderingEXT() {
         Check(commands.running, "unmatched conditional end");
+        Check(commands.conditional_render_pass == commands.render_pass,
+              "conditional begin and end have different render pass scopes");
         commands.running = false;
         ++commands.ends;
     }
@@ -50,6 +54,7 @@ struct CommandBuffer {
 }
 struct Scheduler {
     Commands commands;
+    bool IsInsideRenderPass() const { return commands.render_pass != 0; }
     template<class F> void Record(F f) { f(vk::CommandBuffer{commands}); }
 };
 struct Device {
@@ -98,11 +103,13 @@ struct Impl {
         VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT};
     VkBuffer hcr_buffer{};
     size_t hcr_offset{};
-    bool hcr_is_set{}, is_hcr_running{};
+    bool hcr_is_set{}, is_hcr_running{}, is_hcr_recorded{};
+    void RecordHostConditionalRendering(bool begin);
 };
 class QueryCacheRuntime {
 public:
     Impl* impl;
+    void NotifyHostConditionalRenderPass(bool begin);
     void EndHostConditionalRendering();
     void PauseHostConditionalRendering();
     void ResumeHostConditionalRendering();
@@ -114,6 +121,16 @@ public:
 };
 #include "runtime.inc"
 
+// Mirrors Scheduler::EndRenderPass and RequestRenderpass notifications
+void EndPass(QueryCacheRuntime& runtime, Impl& impl) {
+    runtime.NotifyHostConditionalRenderPass(false);
+    impl.scheduler.commands.render_pass = 0;
+}
+void BeginPass(QueryCacheRuntime& runtime, Impl& impl, unsigned pass) {
+    impl.scheduler.commands.render_pass = pass;
+    runtime.NotifyHostConditionalRenderPass(true);
+}
+
 unsigned checks{}, failures{};
 template<class F> void Test(const char* label, F f) {
     ++checks;
@@ -124,6 +141,39 @@ template<class F> void Test(const char* label, F f) {
 }
 int main() {
     using VideoCommon::LookupData;
+    Test("predicate follows render passes without splitting them", [&] {
+        Impl impl;
+        QueryCacheRuntime runtime{&impl};
+        const LookupData predicate{0x100, &impl};
+        runtime.HostConditionalRenderingCompareValue(predicate, true);
+        runtime.HostConditionalRenderingCompareValue(predicate, true);
+        Check(impl.scheduler.commands.render_pass == 1, "same predicate left the render pass");
+        Check(impl.scheduler.commands.begins == 1, "same predicate restarted");
+        EndPass(runtime, impl);
+        Check(impl.scheduler.commands.ends == 1 && impl.is_hcr_running,
+              "pass end did not close the recorded predicate");
+        BeginPass(runtime, impl, 2);
+        Check(impl.scheduler.commands.begins == 2, "next pass did not restart the predicate");
+        runtime.EndHostConditionalRendering();
+        Check(impl.scheduler.commands.ends == 2 && impl.scheduler.commands.render_pass == 2,
+              "predicate did not end inside the pass");
+    });
+    Test("predicate set outside a pass starts with the next pass", [&] {
+        Impl impl;
+        QueryCacheRuntime runtime{&impl};
+        impl.scheduler.commands.render_pass = 0;
+        runtime.HostConditionalRenderingCompareValue(LookupData{0x100, &impl}, true);
+        Check(impl.scheduler.commands.begins == 0, "predicate recorded outside a pass");
+        BeginPass(runtime, impl, 1);
+        Check(impl.scheduler.commands.begins == 1, "predicate not started in the pass");
+        runtime.PauseHostConditionalRendering();
+        BeginPass(runtime, impl, 1);
+        Check(impl.scheduler.commands.begins == 1, "paused predicate restarted");
+        runtime.ResumeHostConditionalRendering();
+        EndPass(runtime, impl);
+        runtime.EndHostConditionalRendering();
+        Check(impl.scheduler.commands.ends == 2, "unbalanced predicate");
+    });
     for (const auto driver : {VK_DRIVER_ID_MESA_RADV, VK_DRIVER_ID_QUALCOMM_PROPRIETARY,
                              VK_DRIVER_ID_ARM_PROPRIETARY, VK_DRIVER_ID_MESA_TURNIP,
                              VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS}) {
@@ -131,7 +181,7 @@ int main() {
             for (const bool equal : {false, true}) {
                 for (const bool paused : {false, true}) {
                     Test("conditional -> bypass -> conditional", [&] {
-                        Settings::high = high;
+                        videoSettings.accurate_conditional_rendering = high;
                         Impl impl;
                         impl.device.driver = driver;
                         QueryCacheRuntime runtime{&impl};
@@ -156,7 +206,7 @@ int main() {
     }
     for (const bool equal : {false, true}) {
         Test("Normal with nonzero CPU operand", [&] {
-            Settings::high = false;
+            videoSettings.accurate_conditional_rendering = false;
             Impl impl;
             QueryCacheRuntime runtime{&impl};
             LookupData a{0x100, nullptr}, b{0x110, nullptr};
@@ -168,7 +218,7 @@ int main() {
         });
         for (const bool high : {false, true}) {
             Test("zero operand replaces condition/polarity", [&] {
-                Settings::high = high;
+                videoSettings.accurate_conditional_rendering = high;
                 Impl impl;
                 QueryCacheRuntime runtime{&impl};
                 LookupData a{0x100, &impl}, b{0x110, nullptr};
@@ -190,7 +240,7 @@ int main() {
             });
         }
         Test("High buffer-cache resolve", [&] {
-            Settings::high = true;
+            videoSettings.accurate_conditional_rendering = true;
             Impl impl;
             QueryCacheRuntime runtime{&impl};
             LookupData a{0x100, nullptr}, b{0x110, nullptr};

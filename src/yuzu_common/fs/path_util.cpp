@@ -92,11 +92,14 @@ public:
         fs::path yuzu_path_config;
 
 #ifdef _WIN32
-        yuzu_path = GetExeDirectory() / PORTABLE_DIR;
-        if (!IsDir(yuzu_path)) {
-            yuzu_path = GetAppDataRoamingDirectory() / NXEMU_DIR;
+        fs::path default_path = GetExeDirectory() / PORTABLE_DIR;
+        if (!IsDir(default_path)) {
+            default_path = GetAppDataRoamingDirectory() / NXEMU_DIR;
         }
 
+        if (yuzu_path.empty()) {
+            yuzu_path = default_path;
+        }
         yuzu_path_cache = yuzu_path / CACHE_DIR;
         yuzu_path_config = yuzu_path / CONFIG_DIR;
 #elif ANDROID
@@ -105,24 +108,34 @@ public:
         yuzu_path_config = yuzu_path / CONFIG_DIR;
 #else
         const fs::path exe_dir = GetExeDirectory();
-        yuzu_path = exe_dir.empty() ? fs::path{} : exe_dir / PORTABLE_DIR;
+        fs::path default_path = exe_dir.empty() ? fs::path{} : exe_dir / PORTABLE_DIR;
 #ifdef __APPLE__
         // A portable user directory belongs beside the .app, outside its signed
         // contents. This also preserves data from a previous raw executable.
         if (exe_dir.filename() == "MacOS" && exe_dir.parent_path().filename() == "Contents") {
-            yuzu_path = exe_dir.parent_path().parent_path().parent_path() / PORTABLE_DIR;
+            default_path = exe_dir.parent_path().parent_path().parent_path() / PORTABLE_DIR;
         }
 #endif
-        if (!IsDir(yuzu_path)) {
-            yuzu_path = GetCurrentDir() / PORTABLE_DIR;
+        if (!IsDir(default_path)) {
+            default_path = GetCurrentDir() / PORTABLE_DIR;
         }
-        if (IsDir(yuzu_path)) {
+        fs::path default_cache;
+        fs::path default_config;
+        if (IsDir(default_path)) {
+            default_cache = default_path / CACHE_DIR;
+            default_config = default_path / CONFIG_DIR;
+        } else {
+            default_path = GetDataDirectory("XDG_DATA_HOME") / NXEMU_DIR;
+            default_cache = GetDataDirectory("XDG_CACHE_HOME") / NXEMU_DIR;
+            default_config = GetDataDirectory("XDG_CONFIG_HOME") / NXEMU_DIR;
+        }
+        if (yuzu_path.empty() || yuzu_path.lexically_normal() == default_path.lexically_normal()) {
+            yuzu_path = default_path;
+            yuzu_path_cache = default_cache;
+            yuzu_path_config = default_config;
+        } else {
             yuzu_path_cache = yuzu_path / CACHE_DIR;
             yuzu_path_config = yuzu_path / CONFIG_DIR;
-        } else {
-            yuzu_path = GetDataDirectory("XDG_DATA_HOME") / NXEMU_DIR;
-            yuzu_path_cache = GetDataDirectory("XDG_CACHE_HOME") / NXEMU_DIR;
-            yuzu_path_config = GetDataDirectory("XDG_CONFIG_HOME") / NXEMU_DIR;
         }
 #endif
 
@@ -207,11 +220,14 @@ bool IsPathSandboxed(const fs::path& base, const fs::path& path) {
     const auto base_string = RemoveTrailingSeparators(base.lexically_normal()).u8string();
     const auto path_string = RemoveTrailingSeparators(path.lexically_normal()).u8string();
 
-    if (path_string.size() < base_string.size()) {
+    if (path_string.size() < base_string.size() ||
+        base_string.compare(0, base_string.size(), path_string, 0, base_string.size()) != 0) {
         return false;
     }
 
-    return base_string.compare(0, base_string.size(), path_string, 0, base_string.size()) == 0;
+    // By component: a sibling whose name starts with the base's name is outside it
+    return path_string.size() == base_string.size() || base_string.empty() ||
+           IsDirSeparator(base_string.back()) || IsDirSeparator(path_string[base_string.size()]);
 }
 
 bool IsDirSeparator(char character) {
@@ -237,7 +253,7 @@ fs::path RemoveTrailingSeparators(const fs::path& path) {
 }
 
 void SetAppDirectory(const std::string& app_directory) {
-    PathManagerImpl::GetInstance().Reinitialize(app_directory);
+    PathManagerImpl::GetInstance().Reinitialize(fs::path{ToU8String(app_directory)});
 }
 
 const fs::path& GetYuzuPath(YuzuPath yuzu_path) {

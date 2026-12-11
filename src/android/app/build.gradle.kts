@@ -31,7 +31,7 @@ val copyCatalogues = tasks.register<CopyCatalogues>("copyCatalogues") {
 }
 
 // The mods that ship with NxEmu: the game folders of external/nxemu-switch-mods ("<Game name> [<title id>]"), with
-// their licenses. The app copies them out of its assets (org.nxemu.utils.BundledMods), as the loader reads files.
+// their licenses. The app copies them out of its assets (org.nxemu.utils.BundledFiles), as the loader reads files.
 abstract class CopyBundledMods : DefaultTask() {
     @get:InputFiles
     abstract val mods: ConfigurableFileCollection
@@ -58,6 +58,42 @@ val copyBundledMods = tasks.register<CopyBundledMods>("copyBundledMods") {
     mods.from(fileTree(root) { include("*]/**") })
 }
 
+// The per-game setting defaults; the app copies them out of its assets with the bundled mods.
+abstract class CopyGameDefaults : DefaultTask() {
+    @get:InputFile
+    abstract val gameDefaults: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        gameDefaults.get().asFile.copyTo(outputDir.get().file("game_defaults.json").asFile, overwrite = true)
+    }
+}
+
+val copyGameDefaults = tasks.register<CopyGameDefaults>("copyGameDefaults") {
+    gameDefaults.set(file("../../../config/game_defaults.json"))
+}
+
+// The APK version follows the native one: major, minor, revision and prefix from version.h.in, the build number
+// from the commit count, so every new commit installs as a newer version.
+val nxemuVersionHeader = file("../../nxemu-core/version.h.in").readText()
+fun nxemuVersionDefine(pattern: String) = Regex("#define $pattern").find(nxemuVersionHeader)?.groupValues?.get(1) ?: ""
+fun nxemuGit(vararg arguments: String): String = try {
+    providers.exec {
+        commandLine("git", *arguments)
+        isIgnoreExitValue = true
+    }.standardOutput.asText.get().trim()
+} catch (e: Exception) {
+    ""
+}
+val nxemuVersionBuild = nxemuGit("rev-list", "--count", "HEAD").toIntOrNull() ?: 1
+val nxemuVersionName = nxemuVersionDefine("VERSION_PREFIX\\s+\"([^\"]*)\"") +
+    listOf("MAJOR", "MINOR", "REVISION").joinToString(".") { nxemuVersionDefine("VERSION_$it\\s+(\\d+)") } +
+    ".$nxemuVersionBuild-" + nxemuGit("rev-parse", "--short", "HEAD").ifEmpty { "Unknown" } +
+    (if (nxemuGit("diff", "--stat").isNotEmpty()) "-Dirty" else "")
+
 android {
     namespace = "org.nxemu"
     compileSdk = 36
@@ -67,8 +103,8 @@ android {
         applicationId = "org.nxemu"
         minSdk = 28
         targetSdk = 36
-        versionCode = (project.findProperty("nxemuVersionCode") as String?)?.toInt() ?: 1
-        versionName = project.findProperty("nxemuVersionName") as String? ?: "0.1"
+        versionCode = (project.findProperty("nxemuVersionCode") as String?)?.toInt() ?: nxemuVersionBuild
+        versionName = project.findProperty("nxemuVersionName") as String? ?: nxemuVersionName
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -78,6 +114,8 @@ android {
             cmake {
                 arguments("-DANDROID_ARM_NEON=true")
                 arguments("-DNXEMU_ENABLE_ANDROID_ADPF=${providers.gradleProperty("nxemuEnableAndroidAdpf").getOrElse("ON")}")
+                arguments("-DNXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF=${providers.gradleProperty("nxemuEnableAndroidGpuThreadAdpf").getOrElse("ON")}")
+                arguments("-DNXEMU_ENABLE_ANDROID_MEDIACODEC=${providers.gradleProperty("nxemuEnableAndroidMediacodec").getOrElse("ON")}")
                 // Gradle's worker limit does not limit Ninja's compilation jobs.
                 arguments("-DNXEMU_COMPILE_JOBS=${providers.environmentVariable("NXEMU_BUILD_JOBS").getOrElse("2")}")
                 providers.environmentVariable("NXEMU_THINLTO_CACHE_DIR").orNull?.let {
@@ -135,6 +173,7 @@ androidComponents {
     onVariants { variant ->
         variant.sources.assets?.addGeneratedSourceDirectory(copyCatalogues, CopyCatalogues::outputDir)
         variant.sources.assets?.addGeneratedSourceDirectory(copyBundledMods, CopyBundledMods::outputDir)
+        variant.sources.assets?.addGeneratedSourceDirectory(copyGameDefaults, CopyGameDefaults::outputDir)
     }
 }
 

@@ -117,6 +117,11 @@ public:
                               const std::shared_ptr<EventType>& event_type,
                               bool absolute_time = false);
 
+    /// Moves an event to a new time, scheduling it if it is not queued. Wakes the timing thread
+    /// only when the event becomes the earliest one.
+    void RescheduleEvent(std::chrono::nanoseconds ns_into_future,
+                         const std::shared_ptr<EventType>& event_type, bool absolute_time = false);
+
     void UnscheduleEvent(const std::shared_ptr<EventType>& event_type,
                          UnscheduleEventType type = UnscheduleEventType::Wait);
 
@@ -149,6 +154,8 @@ public:
 
     /// Returns current time in nanoseconds.
     std::chrono::nanoseconds GetGlobalTimeNs() const;
+    /// Host nanoseconds the timer thread should wait to reach a guest-time deadline.
+    s64 WaitTimeNs(s64 deadline) const;
 
     /// Checks for events manually and returns time in nanoseconds for next event, threadsafe.
     std::optional<s64> Advance();
@@ -157,8 +164,14 @@ public:
     void SetTimerResolutionNs(std::chrono::nanoseconds ns);
 #endif
 
-    u64 ReserveStorageRead(StorageReadDomain domain, u64 now, u64 bytes) {
-        return storage_read_buses.at(static_cast<size_t>(domain)).Reserve(now, bytes);
+    // While a video is decoding, game content reads get game card pacing so a
+    // streaming movie player reads at console speed (see StorageReadBus).
+    u64 ReserveStorageRead(StorageReadDomain domain, u64 now, u64 bytes, bool video_decoding = false) {
+        auto& bus = storage_read_buses.at(static_cast<size_t>(domain));
+        if (video_decoding && domain == StorageReadDomain::Content) {
+            return bus.Reserve(now, bytes, StorageReadBus::Profile::GameContent);
+        }
+        return bus.Reserve(now, bytes);
     }
 
 private:
@@ -192,6 +205,7 @@ private:
     class WindowsTimerWait;
     std::unique_ptr<WindowsTimerWait> windows_timer_wait;
     s64 timer_resolution_ns{1'000'000};
+    s64 timer_wait_margin_ns{1'000'000};
 #endif
 
     using heap_t =

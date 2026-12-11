@@ -1,11 +1,15 @@
 #include "menu_bar.h"
 #include "rml_events.h"
+#include <RmlUi/Core/Context.h>
 #include <RmlUi/Core/ElementDocument.h>
 #include <RmlUi/Core/StringUtilities.h>
+#include <algorithm>
 #include <cmath>
 
 namespace
 {
+constexpr float kMargin = 6.0f;
+
 std::string LabelRml(const std::string & label)
 {
     std::string text;
@@ -31,10 +35,16 @@ void AppendItem(std::string & rml, const MenuItem & item)
         rml += "<div class=\"menu-separator\"/>";
         return;
     }
+    if (item.kind == MenuItem::Kind::Heading)
+    {
+        rml += "<div class=\"menu-heading\">" + Rml::StringUtilities::EncodeRml(item.label) + "</div>";
+        return;
+    }
 
     const bool submenu = item.kind == MenuItem::Kind::Submenu;
     rml += "<div class=\"menu-item";
-    rml += submenu ? " has-submenu" : "";
+    rml += submenu && item.enabled ? " has-submenu" : "";
+    rml += item.indented ? " indented" : "";
     rml += item.enabled ? "\"" : " disabled\"";
     if (item.enabled && item.id != 0)
     {
@@ -58,7 +68,10 @@ void AppendItem(std::string & rml, const MenuItem & item)
     if (submenu)
     {
         rml += "<div class=\"menu-arrow\">&gt;</div>";
-        AppendPopup(rml, item.children);
+        if (item.enabled)
+        {
+            AppendPopup(rml, item.children);
+        }
     }
     else if (item.range)
     {
@@ -167,6 +180,14 @@ MenuItem MenuItem::Slider(std::string label, Range range)
     return item;
 }
 
+MenuItem MenuItem::Heading(std::string label)
+{
+    MenuItem item;
+    item.kind = Kind::Heading;
+    item.label = std::move(label);
+    return item;
+}
+
 MenuItem MenuItem::Separator()
 {
     MenuItem item;
@@ -198,6 +219,7 @@ MenuBar::MenuBar(Rml::Element * root, std::function<void(int)> onAction, std::fu
         }
     });
     UiEvents::Listen(m_root, "mouseover", [this](Rml::Event & event) { OnMouseOver(event); });
+    UiEvents::Listen(m_root, "mousemove", [this](Rml::Event & event) { PlaceSubmenu(event); });
     UiEvents::Listen(m_root->GetOwnerDocument(), "mousedown", [this](Rml::Event & event) {
         if (!m_root->Contains(event.GetTargetElement()))
         {
@@ -226,6 +248,7 @@ void MenuBar::Close()
         m_openMenu->SetClass("open", false);
         m_openMenu = nullptr;
     }
+    m_placedItem = nullptr;
 }
 
 void MenuBar::Open(Rml::Element * menu)
@@ -279,5 +302,36 @@ void MenuBar::OnMouseOver(Rml::Event & event)
     if (m_openMenu != nullptr && menu != nullptr)
     {
         Open(menu);
+    }
+}
+
+void MenuBar::PlaceSubmenu(Rml::Event & event)
+{
+    Rml::Element * item = UiEvents::ClosestWithClass(event.GetTargetElement(), "menu-item");
+    if (m_openMenu == nullptr || item == m_placedItem)
+    {
+        return;
+    }
+    m_placedItem = item;
+    Rml::Element * anchor = item != nullptr && item->IsClassSet("has-submenu") ? item->GetLastChild() : nullptr;
+    if (anchor == nullptr || !anchor->IsClassSet("menu-anchor") || anchor->GetFirstChild() == nullptr)
+    {
+        return;
+    }
+    Rml::ElementDocument * document = m_root->GetOwnerDocument();
+    anchor->RemoveProperty(Rml::PropertyId::Top);
+    document->UpdateDocument();
+    Rml::Element * popup = anchor->GetFirstChild();
+    const float height = popup->GetOffsetHeight();
+    if (height <= 0)
+    {
+        return;
+    }
+    const float margin = kMargin * document->GetContext()->GetDensityIndependentPixelRatio();
+    const float top = popup->GetAbsoluteTop();
+    const float raise = std::min(top + height + margin - document->GetOffsetHeight(), top - margin);
+    if (raise > 0)
+    {
+        anchor->SetProperty(Rml::PropertyId::Top, Rml::Property(anchor->GetAbsoluteTop() - item->GetAbsoluteTop() - raise, Rml::Unit::PX));
     }
 }

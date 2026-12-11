@@ -25,10 +25,11 @@
 
 enum
 {
-    MODULE_LOADER_SPECS_VERSION = 0x013A,
-    MODULE_VIDEO_SPECS_VERSION = 0x012C,
-    MODULE_CPU_SPECS_VERSION = 0x0121,
-    MODULE_OPERATING_SYSTEM_SPECS_VERSION = 0x012B,
+    MODULE_LOADER_SPECS_VERSION = 0x013F,
+    MODULE_VIDEO_SPECS_VERSION = 0x0136,
+    MODULE_CPU_SPECS_VERSION = 0x0127,
+    MODULE_OPERATING_SYSTEM_SPECS_VERSION = 0x0134,
+    MODULE_INPUT_SPECS_VERSION = 0x0100,
 };
 
 enum MODULE_TYPE : uint16_t
@@ -37,6 +38,7 @@ enum MODULE_TYPE : uint16_t
     MODULE_TYPE_VIDEO = 2,
     MODULE_TYPE_CPU = 3,
     MODULE_TYPE_OPERATING_SYSTEM = 4,
+    MODULE_TYPE_INPUT = 5,
 };
 
 enum class NotificationResponse : uint32_t
@@ -45,9 +47,7 @@ enum class NotificationResponse : uint32_t
     Yes = 1,
 };
 
-// Native files under the configured NAND/SD mounts retain their emulated
-// device identity. Files mounted directly as game content use a separate
-// virtual-content device rather than their host PC's drive identity.
+// Files mounted directly as game content are Content, not the host drive they sit on.
 enum class StorageReadDomain : uint32_t
 {
     Content,
@@ -97,30 +97,22 @@ nxinterface IModuleSettings
 
     virtual const char * GetGameSectionSettings(const char * section) const = 0;
     virtual void SetGameSectionSettings(const char * section, const char * json) = 0;
+    virtual const char * GetGameSectionDefaults(const char * section) const = 0;
 };
 
-/// Specifies the severity or level of detail of the log message.
 enum class LogLevel : uint8_t 
 {
-    Trace,    ///< Extremely detailed and repetitive debugging information that is likely to
-    ///< pollute logs.
-    Debug,    ///< Less detailed debugging information.
-    Info,     ///< Status information from important points during execution.
-    Warning,  ///< Minor or potential problems found during execution of a task.
-    Error,    ///< Major problems found during execution of a task that prevent it from being
-    ///< completed.
-    Critical, ///< Major problems during execution that threaten the stability of the entire
-    ///< application.
+    Trace,
+    Debug,
+    Info,
+    Warning,
+    Error,
+    Critical,
 
-    Count ///< Total number of logging levels
+    Count
 };
 
-/**
- * Specifies the sub-system that generated the log message.
- *
- * @note If you add a new entry here, also add a corresponding one to `ALL_LOG_CLASSES` in
- * filter.cpp.
- */
+// Every entry needs a matching one in ALL_LOG_CLASSES (yuzu_common/logging/filter.cpp).
 enum class LogClass : uint8_t
 {
     Log,                ///< Messages about the log system itself
@@ -208,12 +200,11 @@ enum class LogClass : uint8_t
     Frontend,           ///< Emulator UI
     Render,             ///< Emulator video output and hardware acceleration
     Render_Software,    ///< Software renderer backend
-    Render_OpenGL,      ///< OpenGL backend
     Render_Vulkan,      ///< Vulkan backend
+    Render_Metal,       ///< Metal backend
     Shader,             ///< Shader recompiler
     Shader_SPIRV,       ///< Shader SPIR-V code generation
-    Shader_GLASM,       ///< Shader GLASM code generation
-    Shader_GLSL,        ///< Shader GLSL code generation
+    Shader_MSL,         ///< Shader MSL code generation
     Audio,              ///< Audio emulation
     Audio_DSP,          ///< The HLE implementation of the DSP
     Audio_Sink,         ///< Emulator audio output backend
@@ -253,6 +244,7 @@ enum class RenderWindowSystem : uint32_t
     Wayland,
     Cocoa,
     Android,
+    X11,
 };
 
 nxinterface IRenderWindow
@@ -269,6 +261,7 @@ nxinterface IOperatingSystem;
 nxinterface IVideo;
 nxinterface ICpu;
 nxinterface ISystemloader;
+nxinterface IInput;
 
 enum class ProgramAddressSpaceType : uint8_t
 {
@@ -340,6 +333,7 @@ nxinterface ISystemModules
     virtual IOperatingSystem & OperatingSystem() = 0;
     virtual IVideo & Video() = 0;
     virtual ICpu & Cpu() = 0;
+    virtual IInput & Input() = 0;
 };
 
 enum class ApplicationLaunchType : uint32_t

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "nxemu-video/video_settings.h"
-#include "yuzu_shader_recompiler/backend/glsl/emit_glsl.h"
 #include "yuzu_shader_recompiler/backend/spirv/emit_spirv.h"
 #include "yuzu_shader_recompiler/environment.h"
 #include "yuzu_shader_recompiler/frontend/ir/ir_emitter.h"
@@ -84,7 +83,10 @@ u32 Evaluate(IR::Value value, u32 input) {
   }
 }
 
-void Case(u32 stride, u32 base, unsigned mode, bool shift = false) {
+enum class HandlePacking { None, Or, Add };
+
+void Case(u32 stride, u32 base, unsigned mode, bool shift = false,
+          HandlePacking packing = HandlePacking::None) {
   ObjectPool<IR::Inst> pool;
   IR::Block block{pool};
   IR::IREmitter ir{block};
@@ -99,7 +101,14 @@ void Case(u32 stride, u32 base, unsigned mode, bool shift = false) {
                          : ir.IMul(index, ir.Imm32(stride));
   if (base)
     offset = ir.IAdd(ir.Imm32(base), offset);
-  const auto handle = ir.GetCbuf(ir.Imm32(2), offset);
+  auto handle = ir.GetCbuf(ir.Imm32(2), offset);
+  if (packing != HandlePacking::None) {
+    const auto texture = ir.BitFieldExtract(handle, ir.Imm32(0), ir.Imm32(20));
+    const auto sampler = ir.GetCbuf(ir.Imm32(5), ir.Imm32(3928));
+    const auto shifted_sampler = ir.ShiftLeftLogical(sampler, ir.Imm32(20));
+    handle = packing == HandlePacking::Add ? IR::U32{ir.IAdd(texture, shifted_sampler)}
+                                          : ir.BitwiseOr(texture, shifted_sampler);
+  }
   IR::TextureInstInfo flags{};
   flags.type.Assign(TextureType::Color2D);
   const auto fetch =
@@ -127,7 +136,16 @@ void Case(u32 stride, u32 base, unsigned mode, bool shift = false) {
                  std::chrono::steady_clock::now() - start)
                  .count();
   Check(program.info.texture_descriptors.size() == 1, "one descriptor");
+  if (program.info.texture_descriptors.size() != 1)
+    return;
   const auto &desc = program.info.texture_descriptors.front();
+  if (packing != HandlePacking::None) {
+    Check(!desc.is_direct && desc.mask == 0xfffffU &&
+              desc.has_secondary && desc.secondary_cbuf_index == 5 &&
+              desc.secondary_cbuf_offset == 3928 &&
+              desc.secondary_shift_left == 20,
+          "unsigned extraction retains the dynamic TIC and fixed TSC");
+  }
   Check(u64(desc.cbuf_offset) + u64(desc.count - 1) * desc.stride + 4 <=
             env.size,
         "all uploaded handles fit the cbuf");
@@ -171,10 +189,6 @@ void Case(u32 stride, u32 base, unsigned mode, bool shift = false) {
       std::ofstream binary(emit_directory / (name + ".spv"), std::ios::binary);
       binary.write(reinterpret_cast<const char *>(words.data()),
                    words.size() * sizeof(u32));
-      bindings = {};
-      const auto glsl =
-          Backend::GLSL::EmitGLSL(profile, runtime, program, bindings);
-      std::ofstream(emit_directory / (name + ".frag")) << glsl;
     } catch (const std::exception &e) {
       std::fprintf(stderr, "Shader emission: %s\n", e.what());
       std::exit(1);
@@ -194,6 +208,8 @@ int main(int argc, char **argv) {
   }
   Case(16, 0, 0, true);
   Case(16, 512, 0, true);
+  Case(192, 48, 1, false, HandlePacking::Or);
+  Case(16, 12, 1, false, HandlePacking::Add);
   using Optimization::BindlessDescriptorCountStrided;
   Check(BindlessDescriptorCountStrided(3, 0, 4) == 0, "truncated word");
   Check(BindlessDescriptorCountStrided(16, 17, 4) == 0, "base beyond buffer");

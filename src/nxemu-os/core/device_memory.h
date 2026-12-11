@@ -3,6 +3,11 @@
 
 #pragma once
 
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
 #include "yuzu_common/host_memory.h"
 #include "yuzu_common/typed_address.h"
 #include <nxemu-module-spec/operating_system.h>
@@ -48,6 +53,16 @@ public:
         buffer.EnableDirectMappedAddress();
     }
 
+    void MarkBackingPinned(uint64_t physical_offset, uint64_t length) const
+    {
+        buffer.MarkBackingPinned(static_cast<size_t>(physical_offset), static_cast<size_t>(length));
+    }
+
+    void UnmarkBackingPinned(uint64_t physical_offset, uint64_t length) const
+    {
+        buffer.UnmarkBackingPinned(static_cast<size_t>(physical_offset), static_cast<size_t>(length));
+    }
+
     template <typename T>
     Common::PhysicalAddress GetPhysicalAddr(const T* ptr) const {
         return (reinterpret_cast<uintptr_t>(ptr) -
@@ -83,7 +98,29 @@ public:
         return reinterpret_cast<T*>(buffer.BackingBasePointer() + addr);
     }
 
+    /// Guest memory the process working set counts more than once (see
+    /// HostMemory::DuplicateResidentBytes). Measured every 10 s on a background thread while
+    /// callers keep asking; the first calls return 0.
+    [[nodiscard]] u64 DuplicateResidentBytes();
+
     Common::HostMemory buffer;
+
+private:
+    void MaintainGuestMemory(std::stop_token stop);
+    void MeasureDuplicates(std::stop_token stop);
+    void NotifyTrimActivity();
+
+    std::mutex trim_wake_mutex;
+    std::condition_variable_any trim_wake_cv;
+    std::atomic<u64> duplicate_bytes{0};
+    std::atomic<s64> duplicate_asked_ms{0};
+    std::once_flag duplicate_start;
+    std::mutex duplicate_wake_mutex;
+    std::condition_variable_any duplicate_wake_cv;
+    std::atomic<bool> trim_requested{false};
+    // Destroyed before buffer, stopping all reclamation before its mappings go away.
+    std::jthread memory_maintenance_thread;
+    std::jthread duplicate_thread;
 };
 
 } // namespace Core

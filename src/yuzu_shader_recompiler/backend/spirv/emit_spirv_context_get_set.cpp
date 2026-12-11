@@ -75,6 +75,9 @@ std::optional<OutAttr> OutputAttrPointer(EmitContext& ctx, IR::Attribute attr) {
     case IR::Attribute::PositionY:
     case IR::Attribute::PositionZ:
     case IR::Attribute::PositionW: {
+        if (!Sirit::ValidId(ctx.output_position)) {
+            return std::nullopt;
+        }
         const u32 element{static_cast<u32>(attr) % 4};
         const Id element_id{ctx.Const(element)};
         return OutputAccessChain(ctx, ctx.output_f32, ctx.output_position, element_id);
@@ -151,8 +154,8 @@ Id GetCbuf(EmitContext& ctx, Id result_type, Id UniformDefinitions::*member_ptr,
         return val;
     }
 
-    const auto is_float = UniformDefinitions::IsFloat(member_ptr);
-    const auto num_elements = UniformDefinitions::NumElements(member_ptr);
+    const bool is_float = UniformDefinitions::IsFloat(member_ptr);
+    const size_t num_elements = UniformDefinitions::NumElements(member_ptr);
     const std::array zero_vec{
         is_float ? ctx.Const(0.0f) : ctx.Const(0u),
         is_float ? ctx.Const(0.0f) : ctx.Const(0u),
@@ -325,7 +328,7 @@ Id EmitGetAttribute(EmitContext& ctx, IR::Attribute attr, Id vertex) {
     const u32 element{static_cast<u32>(attr) % 4};
     if (IR::IsGeneric(attr)) {
         const u32 index{IR::GenericAttributeIndex(attr)};
-        const auto& generic{ctx.input_generics.at(index)};
+        const InputGenericInfo& generic{ctx.input_generics.at(index)};
         if (!ValidId(generic.id)) {
             // Attribute is disabled or varying component is not written
             return ctx.Const(element == 3 ? 1.0f : 0.0f);
@@ -522,8 +525,9 @@ void EmitSetFragColor(EmitContext& ctx, u32 index, u32 component, Id value) {
         break;
     default:
         if (ctx.profile.has_unorm8_round_half_up &&
-            ctx.runtime_info.color_output_unorm8.at(type_index)) {
-            // Games store integers as (n + 0.5) / 255 and expect to read n back
+            ctx.runtime_info.color_output_unorm8.at(type_index) &&
+            !(index == 0 && component == 3 && ctx.defer_frag_alpha_rounding)) {
+            // Games store integers as (n + 0.5) / 255 and expect to read n back.
             value = ctx.OpFSub(ctx.F32[1], value, ctx.Const(1.0f / (255.0f * 512.0f)));
         }
         break;
@@ -538,13 +542,34 @@ void EmitSetSampleMask(EmitContext& ctx, Id value) {
 }
 
 void EmitSetFragDepth(EmitContext& ctx, Id value) {
-    if (!ctx.runtime_info.convert_depth_mode || ctx.profile.support_native_ndc) {
-        ctx.OpStore(ctx.frag_depth, value);
-        return;
+    Id depth = value;
+    if (ctx.runtime_info.convert_depth_mode && !ctx.profile.support_native_ndc) {
+        const Id unit{ctx.Const(0.5f)};
+        depth = ctx.OpFma(ctx.F32[1], value, unit, unit);
     }
-    const Id unit{ctx.Const(0.5f)};
-    const Id new_depth{ctx.OpFma(ctx.F32[1], value, unit, unit)};
-    ctx.OpStore(ctx.frag_depth, new_depth);
+    if (ctx.runtime_info.quantize_d24_frag_depth) {
+        const Id zero{ctx.Const(0.0f)};
+        const Id half{ctx.Const(0.5f)};
+        const Id one{ctx.Const(1.0f)};
+        const Id neg_one{ctx.Const(-1.0f)};
+        const Id scale_pow2{ctx.Const(16777216.0f)};
+        const Id scale{ctx.Const(16777215.0f)};
+        // Compute roundEven(clamped * (2^24 - 1)) exactly in binary32 without double-rounding
+        // in [2^22, 2^23) (e.g. 0.3f -> 5033165, not 5033164). Multiplying by 2^24 is exact, so
+        // floor(y) and yf = y - floor(y) are exact, and (yf - 0.5) > clamped / clamped > 0.5
+        // determine the exact integer step across all binary32 inputs in [0, 1].
+        const Id clamped{ctx.OpFClamp(ctx.F32[1], depth, zero, one)};
+        const Id y{ctx.OpFMul(ctx.F32[1], clamped, scale_pow2)};
+        const Id yi{ctx.OpFloor(ctx.F32[1], y)};
+        const Id yf{ctx.OpFSub(ctx.F32[1], y, yi)};
+        const Id up{ctx.OpFOrdGreaterThan(ctx.U1, ctx.OpFSub(ctx.F32[1], yf, half), clamped)};
+        const Id down{ctx.OpFOrdGreaterThan(ctx.U1, clamped, half)};
+        const Id down_step{ctx.OpSelect(ctx.F32[1], down, neg_one, zero)};
+        const Id adj{ctx.OpSelect(ctx.F32[1], up, one, down_step)};
+        const Id rounded{ctx.OpFAdd(ctx.F32[1], yi, adj)};
+        depth = ctx.OpFDiv(ctx.F32[1], rounded, scale);
+    }
+    ctx.OpStore(ctx.frag_depth, depth);
 }
 
 void EmitGetZFlag(EmitContext&) {

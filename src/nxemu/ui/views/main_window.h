@@ -4,17 +4,22 @@
 #include "controller_dialog.h"
 #include "directories_dialog.h"
 #include "firmware_dialog.h"
+#include "shader_import_dialog.h"
 #include "shader_profile_dialog.h"
 #include "general_dialog.h"
 #include "game_details_panel.h"
 #include "hotkeys.h"
 #include "loading_screen.h"
 #include "menu_bar.h"
+#include "applet_message.h"
+#include "mii_editor.h"
 #include "popup_menu.h"
 #include "profiles_dialog.h"
 #include "settings_context.h"
+#include <nxemu-core/settings/gpu_accuracy.h>
 #include "performance_overlay.h"
 #include "settings_page.h"
+#include "software_keyboard.h"
 #include "tooltip.h"
 #include "user_profiles.h"
 #include "volume_control.h"
@@ -23,8 +28,10 @@
 #include <memory>
 #include <optional>
 #include <nxemu/ui/emulation/emulator_session.h>
+#include <nxemu/ui/host/system_browser.h>
 #include <nxemu/ui/host/ui_window.h>
 #include <nxemu/ui/library/game_library.h>
+#include <nxemu/ui/library/game_directory_watcher.h>
 #include <nxemu/ui/host/discord_presence.h>
 #include <nxemu/ui/library/play_time.h>
 #include <string>
@@ -40,14 +47,25 @@ class ElementDocument;
 class MainWindow final : private EmulatorSession::Listener
 {
 public:
+    struct LaunchOptions
+    {
+        std::optional<bool> fullscreenOverride;
+        bool exitOnStop = false;
+        bool exitOnError = false;
+        bool noConfirmStop = false;
+        bool headless = false;
+    };
+
     MainWindow(UiWindow & window, EmulatorSession & session, GameLibrary & library, std::filesystem::path assetDir);
     ~MainWindow();
 
+    void SetLaunchOptions(const LaunchOptions & options) { m_launchOptions = options; }
     bool Create();
-    void OpenGame(const std::string & path);
+    void OpenGame(const std::string & path, int32_t programIndex = 0);
     void RequestQuit();
     void RevealMouseCursor();
     bool QuitRequested() const { return m_quit; }
+    bool HadSessionError() const { return m_hadSessionError; }
 
     void HandleEvent(const SDL_Event & event);
     void Update();
@@ -67,6 +85,9 @@ private:
         PauseOrContinue,
         Stop,
         Restart,
+        ReloadCheats,
+        ToggleAllCheats,
+        ToggleCheatsButton,
         ToggleEmulationControls,
         ToggleSpeedLimit,
         SpeedLimited,
@@ -74,18 +95,11 @@ private:
         SpeedUncapped,
         ToggleStartGamesInFullscreen,
         ToggleStartGamesWithUiHidden,
+        ToggleAirplaneMode,
         ToggleFullscreen,
         ExitFullscreen,
         ToggleHideUi,
         TogglePerformance,
-        // One for each PerformanceItem, in their order.
-        TogglePerformanceHistory,
-        TogglePerformanceRange,
-        TogglePerformanceFrameTime,
-        TogglePerformanceLongest,
-        TogglePerformanceSpeed,
-        TogglePerformanceProcessor,
-        TogglePerformanceMemory,
         ToggleDockedMode,
         ResetWindowSize720p,
         ResetWindowSize900p,
@@ -102,12 +116,10 @@ private:
         StartMenuGame,
         ExportMenuGameShaders,
         ImportMenuGameShaders,
-        OpenShaderProfileDirectory,
         OpenMenuGameDirectory,
         CopyMenuGamePath,
         ConfigureMenuGame,
         OpenMenuGameSaves,
-        OpenMenuGameCache,
         ClearMenuGameCache,
         ResetVolumeOverrides,
         SetDockedMode,
@@ -118,9 +130,11 @@ private:
         ShowListView,
         TogglePlayTime,
         ToggleCardTitle,
+        ToggleFitToWidth,
         PlaySelectedGame,
         OpenSelectedSaveDirectory,
         OpenSelectedCacheDirectory,
+        OpenShaderProfilesDirectory,
         OpenSelectedModDirectory,
         CopyVersion,
         FsrBenchmarkLegacy,
@@ -128,6 +142,14 @@ private:
         DownscaleBilinear,
         DownscaleArea,
         SelectCustomPresentation,
+        SpeedAccuracyUseSystem,
+        SpeedAccuracyAutomatic,
+        SpeedAccuracyExtreme,
+        SpeedAccuracyCustom,
+        SpeedAccuracyNormal,
+        SpeedAccuracyHigh,
+        ToggleBackgroundReadbacks,
+        ToggleSkipReadbackWait,
         AntiAliasingFirst = 860,    // one per AntiAliasing value
         ProfileFirst = 880,         // one per profile, to play as it
         ResolutionScaleFirst = 900, // one per ResolutionSetup value
@@ -135,12 +157,14 @@ private:
         ScalingFilterFirst = 940,   // one per ScalingFilter value
         AddOnFirst = 960,           // one per add-on of the selected game, to switch it
         RecentFileFirst = 1000,
+        CheatFirst = 0x10000000,
     };
 
     enum class Panel
     {
         RomBrowser,
         Loading,
+        ProgramTransition,
         Pause,
         Renderer,
     };
@@ -152,6 +176,7 @@ private:
     void OnModulesReady(bool gameStarting) override;
     void OnGameStarted(const std::string & path) override;
     void OnSessionError(const std::string & message) override;
+    void OnShaderImportFinished(const std::string & error) override;
 
     void Post(Action action);
     void RunPendingWork();
@@ -168,6 +193,7 @@ private:
     void RebuildMenu();
     void AddGames(std::vector<FoundGame> found);
     void RescanGames();
+    void WatchGameDirectories();
     void FinishRescan();
     void ReleaseIcons(const std::vector<GameEntry> & games);
     void UpdateScanIndicator();
@@ -183,19 +209,44 @@ private:
     void SaveIconSize();
     void FitWindowToCards();
     void ShowSelectMenu(Rml::Element * origin);
+    std::vector<MenuItem> CheatMenuItems(bool menuBar);
     void ShowGameMenu(Rml::Element * origin);
     void SetMenuRange(int id, int value);
     void SetDockedMode(bool docked);
+    void ToggleSpeedSetting(const char * key);
+
+    // The speed settings that apply at once while a game runs, as the bolt menu shows them
+    struct SpeedSetting
+    {
+        Action action;
+        const char * system;
+        const char * game;
+        const char * label;
+        const char * hint;
+    };
+    static const SpeedSetting kSpeedSettings[2];
+
+    struct AccuracyChoice
+    {
+        Action action;
+        int32_t value;
+        const char * label;
+        const char * hint;
+    };
+    static const AccuracyChoice kAccuracyChoices[6];
     void RefreshProfiles();
     void UpdateStatusWidgets();
+    void UpdateSurroundBadge();
+    int EffectiveIconSize() const;
     void ApplyIconSize();
-    void SizeCard(Rml::Element * card) const;
+    static void SizeCard(Rml::Element * card, int size);
     float CardStep() const;
     void SelectGame(Rml::Element * card);
     const GameEntry * SelectedGame() const;
     void RequestSelectedDetails();
     void RenderDetails();
     void ToggleAddOn(size_t index);
+    void OpenGameFolder(Action action, uint64_t programId);
     void SyncPhase();
     void SyncInterfaceLanguage();
     void UpdateDiscord();
@@ -207,6 +258,7 @@ private:
     bool DialogOpen() const;
     void AnnounceGame(const std::string & path);
     void UpdateLoadingScreen();
+    void UpdateShaderProgress();
     void LayoutGameArea();
     void StopGame();
     bool ShowSettingsPage(SettingsPage page);
@@ -234,17 +286,27 @@ private:
     std::unique_ptr<Tooltip> m_tooltip;
     std::unique_ptr<Tooltip> m_dialogTooltip;
     std::unique_ptr<PerformanceOverlay> m_performance;
+    std::unique_ptr<SoftwareKeyboard> m_softwareKeyboard;
+    std::unique_ptr<MiiEditor> m_miiEditor;
+    std::unique_ptr<AppletMessage> m_appletMessage;
+    SystemBrowser m_systemBrowser;
     std::unique_ptr<GameDetailsPanel> m_detailsPanel;
     GameDetails m_details;
     bool m_detailsDirty = false;
     bool m_detailsReload = false;
+    bool m_addOnsChanged = false;
     bool m_longestMeasured = false;
+    bool m_gpuTimeMeasured = false;
+    uint64_t m_gpuTimeNs = 0;
+    std::vector<float> m_frameTimes = std::vector<float>(1024);
+    MachineMonitor m_machine;
     std::unique_ptr<VolumeControl> m_volume;
     std::vector<UserProfile> m_profiles;
     uint64_t m_lastStatusUpdate = 0;
     SettingsContext m_settingsContext;
     std::unique_ptr<AboutDialog> m_aboutDialog;
     std::unique_ptr<FirmwareDialog> m_firmwareDialog;
+    std::unique_ptr<ShaderImportDialog> m_shaderImportDialog;
     std::unique_ptr<ShaderProfileDialog> m_shaderProfileDialog;
     std::string m_firmwareVersion;
     std::string m_firmwareOfferedFor;
@@ -263,6 +325,7 @@ private:
     uint64_t m_scanIndicatorTime = 0;
     uint64_t m_scanReadingSince = 0;
     float m_scanIndicatorShown = 0.0f;
+    float m_cpuBackendWidth = 0.0f;
     std::vector<size_t> m_shownGames;
     bool m_shownDirty = false;
     size_t m_gameColumns = 0;
@@ -272,9 +335,14 @@ private:
     std::unordered_map<std::string, uint64_t> m_loadedIcons;
     uint64_t m_iconUse = 0;
     bool m_iconsPending = false;
+    bool m_iconNow = false;
     int m_iconSize = 0;
+    int m_appliedIconSize = 0;
+    Rml::Vector2i m_fitGridViewport{};
     int m_pendingIconSize = 0;
     uint64_t m_iconSizeChanged = 0;
+    uint64_t m_shaderProgressFinished = 0;
+    std::string m_shaderProgressText;
     float m_listScrollBar = 0.0f;
     bool m_fitWindow = true;
     Rml::Element * m_selectedGame = nullptr;
@@ -285,11 +353,15 @@ private:
     std::string m_menuGame;
     Rml::Element * m_pendingSelectMenu = nullptr;
     std::string m_pendingGame;
+    int32_t m_pendingProgramIndex = 0;
+    LaunchOptions m_launchOptions;
+    bool m_hadSessionError = false;
     bool m_launchReady = false;
     bool m_gameShown = false;
     bool m_rescanGames = false;
     PixelRect m_gameArea{};
     PlayTime m_playTime;
+    GameDirectoryWatcher m_watcher;
     DiscordPresence m_discord;
     uint64_t m_playingProgram = 0;
     EmulatorSession::Phase m_phase = EmulatorSession::Phase::Idle;

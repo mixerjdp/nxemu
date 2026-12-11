@@ -5,15 +5,21 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <utility>
 #include <variant>
+#include <vector>
 
 #include "yuzu_common/bounded_threadsafe_queue.h"
 #include "yuzu_common/polyfill_thread.h"
 #include "yuzu_video_core/framebuffer_config.h"
+#include "yuzu_video_core/dma_pusher.h"
+#include "yuzu_video_core/gpu.h"
 
 namespace Tegra {
 struct FramebufferConfig;
@@ -23,9 +29,6 @@ class Scheduler;
 } // namespace Tegra
 
 namespace Core {
-namespace Frontend {
-class GraphicsContext;
-}
 class System;
 } // namespace Core
 
@@ -88,21 +91,135 @@ struct CommandDataContainer {
     bool block{};
 };
 
+/// Work queue from the decode thread to the GPU thread, run in order. Without the decode thread
+/// the work runs at once.
+class BackQueue final {
+public:
+    using Work = std::function<void()>;
+
+    bool IsThreaded() const {
+        return threaded;
+    }
+
+    using WriteRanges = std::vector<std::pair<DAddr, DAddr>>;
+    enum class Writes { Anywhere, AddedRanges, Nothing };
+
+    /// Decode thread: queues work. Runs it at once without the decode thread.
+    void Push(Work&& work, Writes writes = Writes::Anywhere);
+
+    /// Decode thread, without a lock: only it adds and reads the write ranges
+    void AddWrites(const WriteRanges& ranges);
+    bool MayWrite(DAddr begin, DAddr end);
+    /// False when no queued work may write guest memory
+    bool MayWriteAny();
+
+    /// Decode thread: waits until the GPU thread has run all queued work
+    void WaitIdle();
+
+    /// Decode thread
+    bool IsIdle() const {
+        return !threaded || done_spin.load(std::memory_order_acquire) >=
+                                pushed_spin.load(std::memory_order_relaxed);
+    }
+
+    /// Decode thread: runs `func` on the GPU thread and waits for completion.
+    template <typename Func>
+    void RunExclusive(Func&& func) {
+        if (!threaded) {
+            func();
+            return;
+        }
+        Push([&func] { func(); });
+        WaitIdle();
+    }
+
+    /// GPU thread: takes all queued work, false when woken without any
+    bool PopWait(std::deque<Work>& out, std::stop_token stop_token, const std::atomic<bool>& wake,
+                 const std::atomic<bool>& service);
+    /// GPU thread: after each work item, so MayWrite sees progress within a batch
+    void MarkRun();
+    void FinishMany(u64 count);
+    void Notify();
+    void Stop();
+
+private:
+    struct QueuedWrite {
+        DAddr begin;
+        DAddr end;
+        u64 push;
+    };
+
+    void DropFinishedWrites(u64 finished);
+    void ClearWrites();
+    void UpdateWriteBounds();
+
+    friend class ThreadManager;
+
+    bool threaded{};
+    std::mutex mutex;
+    std::condition_variable_any cv;
+    std::condition_variable_any idle_cv;
+    std::deque<Work> items;
+    u64 pushed{};
+    u64 done{};
+    /// In push order; the ones before first_write have finished
+    std::vector<QueuedWrite> queued_writes;
+    size_t first_write{};
+    /// Push of the last queued write, the latest one
+    u64 last_write_push{};
+    /// Bounds of the queued writes, wider than needed once some finished
+    DAddr writes_begin{~DAddr{}};
+    DAddr writes_end{};
+    bool write_bounds_stale{};
+    u64 anywhere_until_push{};
+    bool stopping{};
+    /// The GPU thread sleeps in PopWait, under `mutex`
+    bool back_waiting{};
+    std::atomic<u64> run_spin{};
+    /// Mirrors of the counters, so WaitIdle can return without the lock
+    std::atomic<u64> pushed_spin{};
+    std::atomic<u64> done_spin{};
+};
+
 /// Struct used to synchronize the GPU thread
 struct SynchState final {
     using CommandQueue = Common::MPSCQueue<CommandDataContainer>;
     // Mapping notifications may download images and record renderer commands.
     // They must not race the GPU command/composite producer.
     std::recursive_mutex execution_mutex;
+    /// Held by the decode thread while it runs a command
+    std::recursive_mutex decode_mutex;
+    BackQueue back;
     std::mutex write_lock;
     CommandQueue queue;
     u64 last_fence{};
     std::atomic<u64> signaled_fence{};
+    bool stopping{};
     std::condition_variable_any cv;
     std::atomic<bool> composite_ready{};
+    std::atomic<bool> service_ready{};
+#if defined(__ANDROID__) && defined(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
+    std::atomic<int32_t> decode_tid{};
+    std::atomic<int64_t> decode_work_ns{};
+    std::atomic<bool> adpf_active{};
+#endif
 
     void NotifyComposite() {
         if (!composite_ready.exchange(true, std::memory_order_release)) {
+            Wake();
+        }
+    }
+
+    void NotifyService() {
+        if (!service_ready.exchange(true, std::memory_order_release)) {
+            Wake();
+        }
+    }
+
+    void Wake() {
+        if (back.IsThreaded()) {
+            back.Notify();
+        } else {
             queue.NotifyConsumer();
         }
     }
@@ -114,9 +231,7 @@ public:
     explicit ThreadManager(Tegra::GPU & gpu_, bool is_async_);
     ~ThreadManager();
 
-    /// Creates and starts the GPU thread.
-    void StartThread(VideoCore::RendererBase& renderer, Core::Frontend::GraphicsContext& context,
-                     Tegra::Control::Scheduler& scheduler);
+    void StartThread(VideoCore::RendererBase& renderer, Tegra::Control::Scheduler& scheduler);
 
     /// Stops and joins the GPU thread, if it was started.
     void StopThread();
@@ -135,11 +250,19 @@ public:
 
     void TickGPU();
 
+    void WakeForService() {
+        state->NotifyService();
+    }
+
     /// Returns true when the GPU thread has executed every command pushed so far
     bool IsIdle() const;
 
-    std::unique_lock<std::recursive_mutex> LockExecution() {
-        return std::unique_lock{state->execution_mutex};
+    /// Excludes the decode thread and the GPU thread, after the GPU thread has run all the
+    /// work the decode thread queued.
+    Tegra::ExecutionLock LockExecution();
+
+    BackQueue& Back() {
+        return state->back;
     }
 
     std::weak_ptr<SynchState> Wakeup() const { return state; }
@@ -158,6 +281,7 @@ private:
 
     std::shared_ptr<SynchState> state{std::make_shared<SynchState>()};
     std::jthread thread;
+    std::jthread decode_thread;
 };
 
 } // namespace VideoCommon::GPUThread

@@ -3,6 +3,10 @@
 
 #pragma once
 
+#if defined(__ANDROID__) && defined(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
+#include <chrono>
+#include <functional>
+#endif
 #include <memory>
 #include <mutex>
 
@@ -17,6 +21,10 @@
 namespace Core {
 class System;
 } // namespace Core
+
+namespace VideoCommon::GPUThread {
+class BackQueue;
+}
 
 namespace VideoCore {
 class RendererBase;
@@ -134,6 +142,12 @@ class Host1x;
 
 class MemoryManager;
 
+/// Locks of the decode thread and of the GPU thread, see GPU::LockExecution
+struct ExecutionLock {
+    std::unique_lock<std::recursive_mutex> decode;
+    std::unique_lock<std::recursive_mutex> execution;
+};
+
 class GPU final {
 public:
     explicit GPU(ISystemModules & modules, Tegra::Host1x::Host1x & host1x, bool is_async, bool use_nvdec);
@@ -166,6 +180,8 @@ public:
     [[nodiscard]] u64 CurrentSyncRequestFence() const;
 
     void WaitForSyncOperation(u64 fence);
+
+    [[nodiscard]] bool HasTickWork() const;
 
     /// Tick pending requests within the GPU.
     void TickWork();
@@ -223,24 +239,24 @@ public:
     // Called only by the GPU worker, with its graphics context current.
     void ProcessPendingComposite();
 
+#if defined(__ANDROID__) && defined(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
+    // Called only by the GPU worker. The hook runs after each composite with its frame budget,
+    // zero if hidden.
+    void SetFrameCompleteHook(std::function<void(std::chrono::nanoseconds)> hook);
+#endif
+
     std::vector<u8> GetAppletCaptureBuffer();
 
-    /// Performs any additional setup necessary in order to begin GPU emulation.
-    /// This can be used to launch any necessary threads and register any necessary
-    /// core timing events.
     void Start();
 
     /// Performs any additional necessary steps to shutdown GPU emulation.
     void NotifyShutdown();
 
+    /// Stops all GPU worker threads and releases any waiters blocked on sync operations.
+    void Shutdown();
+
     /// Returns true while the emulated system is powered on.
     [[nodiscard]] bool IsPoweredOn() const;
-
-    /// Obtain the CPU Context
-    void ObtainContext();
-
-    /// Release the CPU Context
-    void ReleaseContext();
 
     /// Push GPU command entries to be processed
     void PushGPUEntries(s32 channel, Tegra::CommandList&& entries);
@@ -264,22 +280,41 @@ public:
     /// submit the GPU work that writes it.
     bool AwaitPendingResult(DAddr addr, u64 size, bool kick);
 
+    void WaitPendingResults(DAddr addr, u64 size);
+    bool HasReadCachedProtectedDownloads() const;
+    void WaitProtectedBufferDownloads(DAddr addr, u64 size);
+
     /// Notify rasterizer that any caches of the specified region should be flushed to Switch memory
     void FlushRegion(DAddr addr, u64 size);
 
     /// Notify rasterizer that any caches of the specified region should be invalidated
     void InvalidateRegion(DAddr addr, u64 size);
+    /// The CPU will likely write the region next: invalidates its buffer cache copy from the
+    /// start up to the first page the GPU wrote. Returns the bytes invalidated
+    u64 InvalidateRegionAhead(DAddr addr, u64 size);
 
     /// Notify rasterizer that CPU is trying to write this area. It returns true if the area is
     /// sensible, false otherwise
     bool OnCPUWrite(DAddr addr, u64 size);
+
+    /// Lock-free: true when the region is cached only to keep pending query results
+    /// unreadable
+    bool IsCachedOnlyForQueryResults(DAddr addr, u64 size);
+    bool IsReadCachedOnlyForQueryResults(DAddr addr, u64 size);
+
+    void WaitInPlaceReads(DAddr addr, u64 size);
+
+    void WakeGpuThread();
 
     /// Notify rasterizer that any caches of the specified region should be flushed and invalidated
     void FlushAndInvalidateRegion(DAddr addr, u64 size);
 
     /// Excludes command recording/compositing while guest GPU mappings change.
     /// Never hold this lock while enqueueing and waiting for a GPU-thread request.
-    std::unique_lock<std::recursive_mutex> LockExecution();
+    ExecutionLock LockExecution();
+
+    /// Work queue from the decode thread to the GPU thread
+    VideoCommon::GPUThread::BackQueue& BackQueue();
 
     /// Register a host thread as an auxiliary thread.
     void RegisterHostThread();

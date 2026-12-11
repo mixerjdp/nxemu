@@ -31,11 +31,12 @@ namespace FileSys {
 // The patch page is the page after the module's .bss, read-write, for values the emulator writes for patches to
 // read. At every present the frame step (nxemu-os core/frame_step.h) writes at its start: +0 the step in 30 Hz
 // frames, +4 the step in seconds, +8 the step in 60 Hz frames (floats), +12 1 while a video plays, else 0 (a 32-bit
-// integer). Without a writer (page_written) the loader leaves out sets that read it. The cave pages follow it in the
+// integer); +16 and +20 count the GPU command lists finished and submitted (32-bit integers).
+// Without a writer (page_written) the loader leaves out sets that read it. The cave pages follow it in the
 // same read-write region: Horizon's rtld takes every executable region for a module. With native code execution the
 // host runs the caves, so they start on a host page (cave_alignment) after that region, unmapped for the guest and
-// executable for the host, as the native code patcher's section is. Nothing rewrites a cave as the patcher rewrites
-// .text, so a set is left out when a cave word is an exception, a system instruction or register other than a hint,
+// executable for the host, as the native code patcher's section is. The patcher rewrites only a cave's svc words,
+// so a set is left out when a cave word is another exception, a system instruction or register other than a hint,
 // a barrier, NZCV, FPCR or FPSR, or an exclusive: wider than what the patcher rewrites, to stay on the safe side.
 //
 // A set is applied whole or not at all: it is left out when a site does not hold its original instruction (another
@@ -59,6 +60,8 @@ public:
         bool page_written{};
         // The host runs the caves (native code execution): leave out sets with a cave word it cannot run there
         bool native_code{};
+        // The native code patcher rewrites the caves' svc words
+        bool native_svc{};
         // The caves start, and end, on this boundary after the patch page: the host page with native code execution
         uint32_t cave_alignment{PageSize};
     };

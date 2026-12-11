@@ -7,6 +7,7 @@
 #include <mutex>
 #include <nxemu-core/modules/system_modules.h>
 #include <nxemu-module-spec/base.h>
+#include <nxemu-module-spec/operating_system.h>
 #include <nxemu-module-spec/system_loader.h>
 #include <string>
 #include <vector>
@@ -31,6 +32,8 @@ public:
         virtual void OnModulesReady(bool gameStarting) = 0;
         virtual void OnGameStarted(const std::string & path) = 0;
         virtual void OnSessionError(const std::string & message) = 0;
+        // An import session stopped; error is empty when the shaders were imported.
+        virtual void OnShaderImportFinished(const std::string & error) = 0;
 
     protected:
         ~Listener() = default;
@@ -39,14 +42,24 @@ public:
     EmulatorSession(IRenderWindow & renderWindow, UiNotification & notification, SDL_Window * window);
     ~EmulatorSession();
 
+    // Ends the game and frees the modules; also done on destruction.
+    void ShutDown();
+
     void SetListener(Listener * listener) { m_listener = listener; }
+    // Handed to every emulated system the session creates.
+    void SetAppletHosts(ISoftwareKeyboardApplet * keyboard, IMiiEditApplet * miiEdit, IErrorApplet * error);
+    void SetWebBrowser(IWebBrowserApplet * browser);
 
     bool Initialise();
     bool IsValid() const { return m_modules.IsValid(); }
     ISystemModules & Modules() { return m_modules.Modules(); }
     void FlushSettings();
+    IRomInfo * CachedGameInfo(const std::string & path) const { return m_modules.CachedGameInfo(path.c_str()); }
 
-    bool LoadGame(const std::string & path);
+    bool LoadGame(const std::string & path, int32_t programIndex = 0);
+    // Loads the game only to import a shader file into its cache and build it, then stops.
+    bool ImportShaders(const std::string & path, const std::string & file);
+    bool ImportingShaders() const { return m_importingShaders; }
     void Stop();
     void TogglePause();
     bool IsRunning() const;
@@ -102,8 +115,10 @@ private:
     void AbortLaunch(const std::string & message);
     std::string LoadFailureMessage(const std::string & path) const;
     void ReleaseModules();
+    void EndShaderImport();
     bool ResetModules();
     void RegisterSystemCallbacks();
+    void UpdateFrontendApplets();
     void ProcessProgramEvents();
     void ReportError(const std::string & message);
 
@@ -116,6 +131,10 @@ private:
     UiNotification & m_notification;
     SDL_Window * m_window;
     Listener * m_listener = nullptr;
+    ISoftwareKeyboardApplet * m_keyboardApplet = nullptr;
+    IMiiEditApplet * m_miiEditApplet = nullptr;
+    IErrorApplet * m_errorApplet = nullptr;
+    IWebBrowserApplet * m_webBrowserApplet = nullptr;
     SystemModules m_modules;
     std::mutex m_programEventsMutex;
     std::deque<ProgramEvent> m_programEvents;
@@ -129,6 +148,7 @@ private:
     uint32_t m_viewportHeight = 0;
     bool m_releasePending = false;
     bool m_ownsGameTitle = false;
+    bool m_importingShaders = false;
 #ifdef __APPLE__
     uint64_t m_idleTrimAt = 0;
 #endif

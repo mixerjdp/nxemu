@@ -39,6 +39,10 @@ inline constexpr u32 TEXTURE_POOL_SIZE_BIT = 1U << 31;
 [[nodiscard]] Shader::TexturePoolInfo GraphicsTexturePoolInfo(
     const Tegra::Engines::Maxwell3D::Regs& regs);
 
+/// Sizes of the compute texture and sampler tables indexed by runtime handles.
+[[nodiscard]] Shader::TexturePoolInfo ComputeTexturePoolInfo(
+    const Tegra::Engines::KeplerCompute& kepler_compute);
+
 class GenericEnvironment : public Shader::Environment {
 public:
     explicit GenericEnvironment() = default;
@@ -196,6 +200,8 @@ public:
 
     bool IsTexturePixelFormatInteger(u32 handle) override;
 
+    u32 ReadTextureSamples(u32 handle) override;
+
     u32 ReadViewportTransformState() override;
 
     std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32 bank, u32 offset) override;
@@ -223,11 +229,15 @@ public:
 
     u32 ReadTextureTableSize() override;
 
+    std::optional<Shader::TexturePoolInfo> ReadTexturePoolInfo() override;
+
     Shader::TextureType ReadTextureType(u32 handle) override;
 
     Shader::TexturePixelFormat ReadTexturePixelFormat(u32 handle) override;
 
     bool IsTexturePixelFormatInteger(u32 handle) override;
+
+    u32 ReadTextureSamples(u32 handle) override;
 
     u32 ReadViewportTransformState() override;
 
@@ -328,6 +338,8 @@ public:
     [[nodiscard]] Shader::TexturePixelFormat ReadTexturePixelFormat(u32 handle) override;
 
     [[nodiscard]] bool IsTexturePixelFormatInteger(u32 handle) override;
+
+    [[nodiscard]] u32 ReadTextureSamples(u32 handle) override;
 
     [[nodiscard]] u32 ReadViewportTransformState() override;
 

@@ -71,7 +71,7 @@ public:
     ~Timer() { Stop(); }
     void Stop() noexcept {
         if (!metrics) return;
-        const auto index=static_cast<size_t>(phase);
+        const size_t index=static_cast<size_t>(phase);
         metrics->ns[index].fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now()-start).count(), std::memory_order_relaxed);
         metrics->calls[index].fetch_add(1, std::memory_order_relaxed);
@@ -85,7 +85,7 @@ private:
     int exceptions;
     std::chrono::steady_clock::time_point start{};
 };
-template<class F> auto Measure(Metrics* metrics, Phase phase, F&& function) {
+template<class F> std::invoke_result_t<F&> Measure(Metrics* metrics, Phase phase, F&& function) {
     Timer timer(metrics, phase);
     return function();
 }

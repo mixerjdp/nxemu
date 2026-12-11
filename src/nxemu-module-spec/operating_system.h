@@ -1,5 +1,6 @@
 #pragma once
 #include "base.h"
+#include "input.h"
 #include <stdint.h>
 
 nxinterface IKernelProcess;
@@ -65,9 +66,11 @@ typedef void (CALL *SimpleFinishedFn)(void * user_data);
 nxinterface IErrorApplet
 {
     virtual void Close() = 0;
-    virtual void ShowError(uint32_t result_raw, void * user_data, SimpleFinishedFn finished) const = 0;
-    virtual void ShowErrorWithTimestamp(uint32_t result_raw, int64_t time_unix_seconds, void * user_data, SimpleFinishedFn finished) const = 0;
-    virtual void ShowCustomErrorText(uint32_t result_raw, const char * dialog_text_utf8, const char * fullscreen_text_utf8, void * user_data, SimpleFinishedFn finished) const = 0;
+    // The code shows as category-number (e.g. 2168-0002). Category 0 is an application error: the number shows alone, in
+    // decimal, and nothing shows when it is 0 too.
+    virtual void ShowError(uint32_t error_category, uint32_t error_number, void * user_data, SimpleFinishedFn finished) const = 0;
+    virtual void ShowErrorWithTimestamp(uint32_t error_category, uint32_t error_number, int64_t time_unix_seconds, void * user_data, SimpleFinishedFn finished) const = 0;
+    virtual void ShowCustomErrorText(uint32_t error_category, uint32_t error_number, const char * dialog_text_utf8, const char * fullscreen_text_utf8, void * user_data, SimpleFinishedFn finished) const = 0;
 };
 
 nxinterface IMiiEditApplet
@@ -326,112 +329,6 @@ enum class NpadIdType : uint32_t
     Invalid = 0xFFFFFFFF,
 };
 
-enum class NativeButtonValues : uint32_t
-{
-    A,
-    B,
-    X,
-    Y,
-    LStick,
-    RStick,
-    L,
-    R,
-    ZL,
-    ZR,
-    Plus,
-    Minus,
-
-    DLeft,
-    DUp,
-    DRight,
-    DDown,
-
-    SLLeft,
-    SRLeft,
-
-    Home,
-    Screenshot,
-
-    SLRight,
-    SRRight,
-
-    NumButtons,
-};
-
-enum class NativeMotionValues : uint32_t
-{
-    MotionLeft,
-    MotionRight,
-
-    NumMotions,
-};
-
-enum class NativeAnalogValues : uint32_t {
-    LStick,
-    RStick,
-
-    NumAnalogs,
-};
-
-enum class ButtonNames : uint32_t
-{
-    Undefined,
-    Invalid,
-    // This will display the engine name instead of the button name
-    Engine,
-    // This will display the button by value instead of the button name
-    Value,
-
-    // Joycon button names
-    ButtonLeft,
-    ButtonRight,
-    ButtonDown,
-    ButtonUp,
-    ButtonA,
-    ButtonB,
-    ButtonX,
-    ButtonY,
-    ButtonPlus,
-    ButtonMinus,
-    ButtonHome,
-    ButtonCapture,
-    ButtonStickL,
-    ButtonStickR,
-    TriggerL,
-    TriggerZL,
-    TriggerSL,
-    TriggerR,
-    TriggerZR,
-    TriggerSR,
-
-    // GC button names
-    TriggerZ,
-    ButtonStart,
-
-    // DS4 button names
-    L1,
-    L2,
-    L3,
-    R1,
-    R2,
-    R3,
-    Circle,
-    Cross,
-    Square,
-    Triangle,
-    Share,
-    Options,
-    Home,
-    Touch,
-
-    // Mouse buttons
-    ButtonMouseWheel,
-    ButtonBackward,
-    ButtonForward,
-    ButtonTask,
-    ButtonExtra,
-};
-
 // This is nn::hid::NpadStyleIndex
 enum class NpadStyleIndex : uint8_t {
     None = 0,
@@ -473,32 +370,6 @@ enum class NpadStyleSet : uint32_t {
     All = 0xFFFFFFFFU,
 };
 
-enum class PollingInputType 
-{
-    None, 
-    Button, 
-    Stick, 
-    Motion, 
-    Touch 
-};
-
-enum class ControllerTriggerType : uint32_t {
-    Button,
-    Stick,
-    Trigger,
-    Motion,
-    Color,
-    Battery,
-    Vibration,
-    IrSensor,
-    RingController,
-    Nfc,
-    Connected,
-    Disconnected,
-    Type,
-    All,
-};
-
 struct PerfStatsResults
 {
     /// System FPS (LCD VBlanks) in Hz
@@ -519,11 +390,15 @@ nxinterface IDeviceMemory
     virtual uint64_t BackingSize() const = 0;
     virtual uint8_t * VirtualBasePointer() = 0;
     virtual void EnableDirectMappedAddress() = 0;
+    virtual void MarkBackingPinned(uint64_t physical_offset, uint64_t length) const = 0;
+    virtual void UnmarkBackingPinned(uint64_t physical_offset, uint64_t length) const = 0;
 };
 
 nxinterface ICacheInvalidator
 {
     virtual void OnCacheInvalidation(uint64_t address, uint32_t size) = 0;
+    // The CPU wrote somewhere in the range, not necessarily all of it
+    virtual void OnCoarseCacheInvalidation(uint64_t address, uint32_t size) = 0;
 };
 
 typedef void (*DeviceEnumCallback)(const char * device, void * userData);
@@ -532,129 +407,16 @@ typedef void (*ExitCallback)(void * userData);
 typedef bool (*EmulationPrepareCallback)(void * userData);
 typedef void (*UserChannelEntryCallback)(const uint8_t * data, uint32_t size, void * userData);
 
-nxinterface IParamPackage
-{
-    virtual bool Has(const char * key) const = 0;
-    virtual bool GetBool(const char * key, bool default_value) const = 0;
-    virtual int32_t GetInt(const char * key, int32_t default_value) const = 0;
-    virtual float GetFloat(const char * key, float default_value) const = 0;
-    virtual const char * GetString(const char * key, const char * default_value) const = 0;
-    virtual void SetFloat(const char * key, float value) = 0;
-    virtual const char * Serialize() const = 0;
-
-    virtual void Release() = 0;
-};
-
-nxinterface IParamPackageList
-{
-    virtual uint32_t GetCount() const = 0;
-    virtual IParamPackage & GetParamPackage(uint32_t index) const = 0;
-    virtual void Release() = 0;
-};
-
-struct vec3f_t
-{
-    float x;
-    float y;
-    float z;
-};
-
-struct ControllerMotion
-{
-    vec3f_t accel;
-    vec3f_t gyro;
-    vec3f_t rotation;
-    vec3f_t euler;
-    vec3f_t orientation[3];
-    bool atRest;
-};
-
-struct MotionState
-{
-    ControllerMotion motion[2];
-};
-
-// Analog properties for calibration
-struct AnalogProperties 
-{
-    // Anything below this value will be detected as zero
-    float deadzone;
-    // Anything above this values will be detected as one
-    float range;
-    // Minimum value to be detected as active
-    float threshold;
-    // Drift correction applied to the raw data
-    float offset;
-    // Invert direction of the sensor data
-    bool inverted;
-    // Invert the state if it's converted to a button
-    bool inverted_button;
-    // Press once to activate, press again to release
-    bool toggle;
-};
-
-// Single analog sensor data
-struct AnalogStatus {
-    float value;
-    float raw_value;
-    AnalogProperties properties;
-};
-
-// Analog and digital joystick data
-struct StickStatus {
-    unsigned char uuid[16];
-    AnalogStatus x{};
-    AnalogStatus y{};
-    bool left;
-    bool right;
-    bool up;
-    bool down;
-};
-
-struct SticksValues
-{
-    StickStatus status[(uint32_t)NativeAnalogValues::NumAnalogs];
-};
-
-typedef struct {
-    unsigned char uuid[16];
-    bool value;
-    bool inverted;            // Invert value of the button
-    bool toggle;              // Press once to activate, press again to release
-    bool turbo;               // Spams the button when active
-    bool locked;              // Internal lock for the toggle status
-} button_status_t;
-
-typedef void (CALL* ControllerEventCallback)(ControllerTriggerType type, void * user);
-
+// The Switch side of one controller: whether it is connected and as which style
 nxinterface IEmulatedController
 {
-    virtual void Connect(bool use_temporary_value = false) = 0;
+    virtual void Connect() = 0;
     virtual void Disconnect() = 0;
-    virtual bool IsConnected(bool get_temporary_value = false) const = 0;
+    virtual bool IsConnected() const = 0;
+    virtual NpadStyleIndex GetNpadStyleIndex() const = 0;
+    virtual void SetNpadStyleIndex(NpadStyleIndex npad_type) = 0;
     virtual void SaveCurrentConfig() = 0;
     virtual void ReloadFromSettings() = 0;
-    virtual IParamPackageList * GetMappedDevicesPtr() const = 0;
-    virtual IParamPackage * GetButtonParamPtr(uint32_t index) const = 0;
-    virtual IParamPackage * GetMotionParamPtr(uint32_t index) const = 0;
-    virtual IParamPackage * GetStickParamPtr(uint32_t index) const = 0;
-    virtual NpadStyleIndex GetNpadStyleIndex(bool getTemporaryValue = false) const = 0;
-    virtual void SetButtonParam(uint32_t index, const IParamPackage & param) = 0;
-    virtual void SetStickParam(uint32_t index, const IParamPackage & param) = 0;
-    virtual void SetMotionParam(uint32_t index, const IParamPackage & param) = 0;
-    virtual void SetControllerEventCallback(ControllerEventCallback cb, void * user) = 0;
-    virtual void GetButtonsStatus(button_status_t * buttons, uint32_t num_buttons) const = 0;
-    virtual void SetNpadStyleIndex(NpadStyleIndex npad_type) = 0;
-    virtual MotionState GetMotions() const = 0;
-    virtual SticksValues GetSticksValues() const = 0;
-};
-
-nxinterface IButtonMappingList
-{
-    virtual uint32_t GetCount() const = 0;
-    virtual uint32_t GetIndex(uint32_t position) const = 0;
-    virtual IParamPackage& GetParamPackage(uint32_t position) const = 0;
-    virtual void Release() = 0;
 };
 
 enum
@@ -670,10 +432,45 @@ typedef struct HostProfileInfo
     char username[HOST_PROFILE_USERNAME_SIZE + 1];
 } HostProfileInfo;
 
+typedef struct AudioOutputStatus
+{
+    uint32_t outputChannels; // channels the game's sound is played with: 2 or 6, 0 when no game runs
+    uint32_t hostChannels;   // the most channels the output device plays: 2 or 6
+    uint32_t sourceChannels; // the most channels the game sends, 0 when it plays nothing
+    bool surroundAllowed;    // the output was set up with surround allowed, not forced to stereo
+} AudioOutputStatus;
+
+namespace HleZstd
+{
+// SVCs the loader patches in under JIT (non-NCE) for host Zstd decompression.
+// Horizon OS only uses SVC IDs 0x00..0x7F.
+constexpr uint32_t kSvcDecompressUsingDDict = 0x4E5A; // (dctx, dst, dstCap, src, srcSize, ddict)
+constexpr uint32_t kSvcDecompressMultiFrame = 0x4E5B; // (dctx, dst, dstCap, src, srcSize, dict, dictSize, ddict)
+constexpr uint32_t kSvcDecompressDCtx = 0x4E5C;       // (dctx, dst, dstCap, src, srcSize)
+constexpr uint32_t kSvcDecompressUsingDict = 0x4E5D;  // (dctx, dst, dstCap, src, srcSize, dict, dictSize)
+constexpr uint32_t kSvcDecompress = 0x4E5E;           // (dst, dstCap, src, srcSize)
+
+// Returned in x0 when the host declines the call; the guest trampoline then runs the original function.
+constexpr uint64_t kFallbackReturn = ~uint64_t{0};
+} // namespace HleZstd
+
+// source is the cheat file's owner (its mod folder); master codes are not listed.
+using CheatEntryVisitor = void (*)(uint32_t id, const char * source, const char * name, bool enabled, void * context);
+
+struct CheatFileText
+{
+    static constexpr uint32_t MaxBatchBytes = 8 * 1024 * 1024;
+
+    const char * name;
+    const char * text;
+    uint32_t size;
+    const char * source;   // mod folder that owns the file
+    const char * disabled; // names of the cheats saved as off, one per line
+};
+
 nxinterface IOperatingSystem
 {
     virtual bool Initialize() = 0;
-    virtual void InitializeInput() = 0;
     virtual void StartEmulationThread(EmulationPrepareCallback prepare, void * userData) = 0;
     virtual void ShutDown() = 0;
     virtual bool IsShuttingDown() const = 0;
@@ -684,8 +481,6 @@ nxinterface IOperatingSystem
     virtual void StartApplicationProcess(int32_t priority, int64_t stackSize, uint32_t version, StorageId baseGameStorageId, StorageId updateStorageId, uint8_t * nacpData, uint32_t nacpDataLen) = 0;
     virtual bool LoadModule(const IModuleInfo & module, uint64_t baseAddress) = 0;
     virtual IDeviceMemory & DeviceMemory() = 0;
-    virtual void KeyboardKeyPress(int modifier, int keyIndex, int keyCode) = 0;
-    virtual void KeyboardKeyRelease(int modifier, int keyIndex, int keyCode) = 0;
     virtual void GatherGPUDirtyMemory(ICacheInvalidator * invalidator) = 0;
     virtual uint64_t GetGPUTicks() = 0;
     virtual uint64_t GetProgramId() = 0;
@@ -693,29 +488,16 @@ nxinterface IOperatingSystem
     virtual void GameFrameEnd() = 0;
     virtual void AudioGetSyncIDs(uint32_t * ids, uint32_t maxCount, uint32_t * actualCount) = 0;
     virtual void AudioGetDeviceListForSink(uint32_t sinkId, bool capture, DeviceEnumCallback callback, void * userData) = 0;
+    virtual AudioOutputStatus AudioGetOutputStatus() const = 0;
     virtual void RegisterHostThread() = 0;
-    virtual IParamPackageList * GetInputDevices() const = 0;
     virtual IEmulatedController & GetEmulatedController(NpadIdType index) = 0;
-    virtual void AndroidRegisterController(void * j_input_device) = 0;
-    virtual void SetButtonState(const char * guid, int32_t port, int32_t button_id, bool pressed) = 0;
-    virtual void SetAxisPosition(const char * guid, int32_t port, int32_t axis_id, float value) = 0;
-    virtual ButtonNames GetButtonName(const IParamPackage & param)  const = 0;
-    virtual bool IsController(const IParamPackage & params)  const = 0;
     virtual NpadStyleSet GetSupportedStyleTag() const = 0;
-    virtual IButtonMappingList * GetButtonMappingForDevice(const IParamPackage & param) const = 0;
-    virtual IButtonMappingList * GetAnalogMappingForDevice(const IParamPackage & param) const = 0;
-    virtual IButtonMappingList * GetMotionMappingForDevice(const IParamPackage & param) const = 0;
-    virtual void BeginMapping(PollingInputType type) = 0;
-    virtual void StopMapping() = 0;
-    virtual IParamPackage * GetNextInput() const = 0;
-    virtual void PumpInputEvents() const = 0;
     virtual PerfStatsResults GetAndResetPerfStats() = 0;
     virtual void MeasureGameFrames(bool measure) = 0;
+    virtual uint32_t GameFrameTimes(float * times, uint32_t maxCount) = 0;
     virtual void SetEmulationPaused(bool paused) = 0;
     virtual bool IsEmulationPaused() const = 0;
     virtual void SetFrontendApplets(ICabinetApplet * cabinet, IControllerApplet * controller, IErrorApplet * error, IMiiEditApplet * mii_edit, IParentalControlsApplet * parental_controls, IPhotoViewerApplet * photo_viewer, IProfileSelectApplet * profile_select, ISoftwareKeyboardApplet * software_keyboard, IWebBrowserApplet * web_browser) = 0;
-    virtual void SetPlayerButtonState(uint32_t player_index, uint32_t button_ordinal, bool pressed) = 0;
-    virtual void SetPlayerAnalogState(uint32_t player_index, uint32_t stick_index, float x, float y) = 0;
     virtual uint32_t GetProfileCount() const = 0;
     virtual bool GetProfile(uint32_t index, HostProfileInfo * profile) const = 0;
     virtual bool CreateProfile(const uint8_t uuid[HOST_PROFILE_UUID_SIZE], const char * username_utf8, HostProfileInfo * out_profile) = 0;
@@ -730,10 +512,14 @@ nxinterface IOperatingSystem
     virtual void PushUserChannelEntry(const uint8_t * data, uint32_t size) = 0;
     virtual void SetFrameStepAddress(uint64_t address) = 0;
     // Publish CPU writes without announcing a new GPU submission.
-    virtual void GatherGPUDirtyMemoryForReadback(ICacheInvalidator * invalidator)
-    {
-        GatherGPUDirtyMemory(invalidator);
-    }
+    virtual void GatherGPUDirtyMemoryForReadback(ICacheInvalidator * invalidator) = 0;
+    // Guest memory the process working set counts more than once (mapped at several addresses)
+    virtual uint64_t DuplicateResidentMemory() = 0;
+    virtual bool LoadCheats(uint64_t process_id, const uint8_t build_id[32],
+                            uint64_t main_address, uint64_t main_size,
+                            const CheatFileText * files, uint32_t count, bool reload) = 0;
+    virtual void VisitCheats(CheatEntryVisitor visitor, void * context) = 0;
+    virtual bool SetCheatEnabled(uint32_t id, bool enabled) = 0;
 };
 
 EXPORT IOperatingSystem * CALL CreateOperatingSystem(ISystemModules & modules);
