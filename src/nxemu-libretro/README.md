@@ -18,15 +18,26 @@ The solution includes `nxemu_libretro`. CMake exposes the optional target with
 `-DNXEMU_BUILD_LIBRETRO=ON` on Windows. The PowerShell Release package is produced
 in `build/libretro/Release`.
 
-Keep these files together when distributing a build:
+A distributed build is just two files:
 
 ```
 cores/nxemu_libretro.dll
-cores/nxemu-modules/{cpu,input,loader,operating_system,video}/*.dll
-cores/nxemu-modules/deps/{SDL3.dll,libcrypto-4-x64.dll}
-cores/nxemu-modules/game_defaults.json
 info/nxemu_libretro.info
 ```
+
+`nxemu_libretro.dll` embeds the five emulator modules (cpu, input, loader,
+operating_system, video), `SDL3.dll`, `libcrypto-4-x64.dll` and
+`game_defaults.json`. On first load it unpacks them to
+`<system>/nxemu/modules/<bundle id>/` (the libretro location for core data) and
+reuses that directory afterwards; the bundle id is a hash of the contents, so a new
+build unpacks again and removes the old directory. The modules are not linked
+statically into one image: `nxemu-loader` and `nxemu-os` carry different
+definitions of the same kernel/memory types, so merging them would silently
+corrupt memory. Keeping them as separate DLLs preserves that isolation.
+
+Builds from the Visual Studio or CMake targets do not embed the modules; they leave
+a loose `nxemu-modules` tree beside the core, which the core uses when it finds no
+embedded bundle. Use `build.ps1` to produce the single-file core.
 
 The build packages no keys, firmware or games. Put your console keys in
 `<RetroArch system directory>/nxemu/keys/prod.keys` and, if needed, `title.keys`.
@@ -61,6 +72,7 @@ Data paths use the directories reported by the frontend:
 |---|---|
 | Native configuration | `<system>/nxemu/NxEmu.config` |
 | Keys | `<system>/nxemu/keys/` |
+| Unpacked emulator modules | `<system>/nxemu/modules/` |
 | NAND, in-game saves, SD, shaders and logs | `<save>/nxemu/` |
 
 RetroArch may append the core/content name to its save directory depending on

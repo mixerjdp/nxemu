@@ -174,13 +174,66 @@ std::mutex state_mutex;
 std::atomic<bool> loaded{};
 std::atomic<int64_t> heartbeat{};
 std::string loaded_path;
-fs::path core_directory, user_directory, save_directory;
+fs::path core_directory, user_directory, save_directory, modules_directory;
+HMODULE self_module{};
 fs::path ModulePath(const char* directory,const char* name) {
 #ifdef _DEBUG
-    return core_directory / "nxemu-modules" / directory / (std::string(name)+"_d.dll");
+    return modules_directory / directory / (std::string(name)+"_d.dll");
 #else
-    return core_directory / "nxemu-modules" / directory / (std::string(name)+".dll");
+    return modules_directory / directory / (std::string(name)+".dll");
 #endif
+}
+bool EmbeddedResource(unsigned id, const char*& data, size_t& size) {
+    const HRSRC found = FindResourceW(self_module, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10)); // RT_RCDATA
+    const HGLOBAL loaded_resource = found ? LoadResource(self_module, found) : nullptr;
+    data = loaded_resource ? static_cast<const char*>(LockResource(loaded_resource)) : nullptr;
+    size = data ? SizeofResource(self_module, found) : 0;
+    return data != nullptr;
+}
+// The module bundle is embedded in this DLL (resource 1 is the manifest: the bundle id, then
+// "<resource id>\t<relative path>" per file). It is unpacked once into <system>/nxemu/modules/<id>,
+// the libretro location for core data. Without an embedded bundle the loose tree beside the core is used.
+fs::path PrepareModules(const fs::path& system_directory) {
+    const char* manifest_data{}; size_t manifest_size{};
+    if (!EmbeddedResource(1, manifest_data, manifest_size)) return core_directory / "nxemu-modules";
+    auto lines = Split(std::string(manifest_data, manifest_size), '\n');
+    for (auto& line : lines) while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+    if (lines.empty() || lines[0].empty()) throw std::runtime_error("The embedded NxEmu module bundle has no manifest.");
+    const fs::path root = system_directory / "modules", target = root / lines[0];
+    std::error_code error;
+    if (!fs::exists(target / ".complete", error)) {
+        fs::create_directories(root);
+        const fs::path temp = root / (".tmp-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64()));
+        fs::remove_all(temp, error);
+        for (size_t i = 1; i < lines.size(); ++i) {
+            const auto tab = lines[i].find('\t');
+            if (tab == std::string::npos) continue;
+            const char* data{}; size_t size{};
+            if (!EmbeddedResource(static_cast<unsigned>(std::stoul(lines[i].substr(0, tab))), data, size))
+                throw std::runtime_error("Missing embedded module resource: " + lines[i]);
+            const fs::path file = temp / Path(lines[i].c_str() + tab + 1);
+            fs::create_directories(file.parent_path());
+            std::ofstream out(file, std::ios::binary);
+            out.write(data, static_cast<std::streamsize>(size));
+            out.close();
+            if (!out) { fs::remove_all(temp, error); throw std::runtime_error("Cannot write " + Utf8(file)); }
+        }
+        std::ofstream(temp / ".complete") << lines[0];
+        fs::rename(temp, target, error);
+        if (error) {
+            const std::string reason = error.message();
+            // Another instance may have finished the same bundle first.
+            const bool finished = fs::exists(target / ".complete", error);
+            fs::remove_all(temp, error);
+            if (!finished) throw std::runtime_error("Cannot install the NxEmu module bundle in " + Utf8(root) + ": " + reason);
+        } else Log("Unpacked the NxEmu module bundle to " + Utf8(target));
+        // Drop bundles of earlier builds; locked files of a running instance are left alone.
+        for (const auto& entry : fs::directory_iterator(root, error)) {
+            const auto name = entry.path().filename().u8string();
+            if (!name.empty() && name[0] != u8'.' && entry.path().filename() != lines[0]) fs::remove_all(entry.path(), error);
+        }
+    }
+    return target;
 }
 std::vector<HMODULE> dependencies;
 std::string previous_keys;
@@ -377,7 +430,8 @@ bool Launch(std::string path, LaunchRequest request) {
     }
     // Load dependencies by absolute path without changing RetroArch's process-
     // wide DLL search directory. The module bundle remains self-contained.
-    const fs::path deps = core_directory / "nxemu-modules/deps";
+    modules_directory = PrepareModules(system_directory);
+    const fs::path deps = modules_directory / "deps";
     if (fs::is_directory(deps)) for (const auto& entry : fs::directory_iterator(deps)) {
         if (entry.path().extension() != ".dll") continue;
         HMODULE library = LoadLibraryExW(entry.path().c_str(), nullptr,
@@ -390,8 +444,8 @@ bool Launch(std::string path, LaunchRequest request) {
             Utf8(system_directory / "NxEmu.config").c_str())) { ReleaseGame(); return false; }
     initialized = true;
     auto& store = SettingsStore::GetInstance();
-    store.SetString(NXCoreSetting::ModuleDirectory, Utf8(core_directory / "nxemu-modules").c_str());
-    store.SetString(NXCoreSetting::GameDefaultsFile, Utf8(core_directory / "nxemu-modules/game_defaults.json").c_str());
+    store.SetString(NXCoreSetting::ModuleDirectory, Utf8(modules_directory).c_str());
+    store.SetString(NXCoreSetting::GameDefaultsFile, Utf8(modules_directory / "game_defaults.json").c_str());
     ApplyOptions();
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"NxEmuLibretroSurface";
     RegisterClassW(&wc);
@@ -503,6 +557,7 @@ RETRO_API void retro_init() {
     HMODULE self{}; GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
         reinterpret_cast<LPCWSTR>(&retro_init), &self);
     std::wstring path(32768, L'\0'); path.resize(GetModuleFileNameW(self, path.data(), static_cast<DWORD>(path.size())));
+    self_module = self;
     core_directory = fs::path(path).parent_path();
     retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
     if (environment) environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format);
