@@ -8,41 +8,39 @@
 #include "yuzu_common/vector_math.h"
 #include <nxemu-module-spec/input.h>
 
-namespace InputModule {
-
-class MotionInput {
+class MotionInput
+{
 public:
-    static constexpr float ThresholdLoose = 0.01f;
-    static constexpr float ThresholdStandard = 0.007f;
-    static constexpr float ThresholdTight = 0.002f;
+    static constexpr float GYRO_THRESHOLD_LOOSE = 0.01f;
+    static constexpr float GYRO_THRESHOLD_STANDARD = 0.007f;
+    static constexpr float GYRO_THRESHOLD_TIGHT = 0.002f;
 
-    static constexpr float IsAtRestRelaxed = 0.05f;
-    static constexpr float IsAtRestLoose = 0.02f;
-    static constexpr float IsAtRestStandard = 0.01f;
-    static constexpr float IsAtRestTight = 0.005f;
+    static constexpr float AT_REST_THRESHOLD_RELAXED = 0.05f;
+    static constexpr float AT_REST_THRESHOLD_LOOSE = 0.02f;
+    static constexpr float AT_REST_THRESHOLD_STANDARD = 0.01f;
+    static constexpr float AT_REST_THRESHOLD_TIGHT = 0.005f;
 
-    static constexpr float GyroMaxValue = 5.0f;
-    static constexpr float AccelMaxValue = 7.0f;
+    static constexpr float GYRO_MAX_VALUE = 5.0f;
+    static constexpr float ACCEL_MAX_VALUE = 7.0f;
 
-    static constexpr std::size_t CalibrationSamples = 300;
+    static constexpr std::size_t MOTION_CALIBRATION_SAMPLES = 300;
 
     explicit MotionInput();
 
-    MotionInput(const MotionInput&) = default;
-    MotionInput& operator=(const MotionInput&) = default;
+    MotionInput(const MotionInput &) = default;
+    MotionInput & operator=(const MotionInput &) = default;
 
-    MotionInput(MotionInput&&) = default;
-    MotionInput& operator=(MotionInput&&) = default;
+    MotionInput(MotionInput &&) = default;
+    MotionInput & operator=(MotionInput &&) = default;
 
     void SetPID(f32 new_kp, f32 new_ki, f32 new_kd);
     void SetAcceleration(const vec3f_t & acceleration);
     void SetGyroscope(const vec3f_t & gyroscope);
-    void SetQuaternion(const Common::Quaternion<f32>& quaternion);
+    void SetQuaternion(const Common::Quaternion<f32> & quaternion);
     void SetEulerAngles(const vec3f_t & euler_angles);
     void SetGyroBias(const vec3f_t & bias);
     void SetGyroThreshold(f32 threshold);
 
-    /// Applies a modifier on top of the normal gyro threshold
     void SetUserGyroThreshold(f32 threshold);
 
     void EnableReset(bool reset);
@@ -71,50 +69,27 @@ private:
     void SetOrientationFromAccelerometer();
 
     // PID constants
-    f32 kp;
-    f32 ki;
-    f32 kd;
+    f32 m_kp;
+    f32 m_ki;
+    f32 m_kd;
 
     // PID errors
-    Common::Vec3f real_error;
-    Common::Vec3f integral_error;
-    Common::Vec3f derivative_error;
+    Common::Vec3f m_realError;
+    Common::Vec3f m_integralError;
+    Common::Vec3f m_derivativeError;
 
-    // Quaternion containing the device orientation
-    Common::Quaternion<f32> quat;
-
-    // Number of full rotations in each axis
-    vec3f_t rotations;
-
-    // Acceleration vector measurement in G force
-    vec3f_t accel;
-
-    // Gyroscope vector measurement in radians/s.
-    vec3f_t gyro;
-
-    // Vector to be subtracted from gyro measurements
-    vec3f_t gyro_bias;
-
-    // Minimum gyro amplitude to detect if the device is moving
-    f32 gyro_threshold = 0.0f;
-
-    // Multiplies gyro_threshold by this value
-    f32 user_gyro_threshold = 0.0f;
-
-    // Number of invalid sequential data
-    u32 reset_counter = 0;
-
-    // If the provided data is invalid the device will be autocalibrated
-    bool reset_enabled = true;
-
-    // Use accelerometer values to calculate position
-    bool only_accelerometer = true;
-
-    // When enabled it will aggressively adjust for gyro drift
-    bool calibration_mode = false;
-
-    // Used to auto disable calibration mode
-    std::size_t calibration_counter = 0;
+    Common::Quaternion<f32> m_quat;
+    vec3f_t m_rotations;
+    // G
+    vec3f_t m_accel;
+    // Full rotations per second
+    vec3f_t m_gyro;
+    vec3f_t m_gyroBias;
+    f32 m_gyroThreshold = 0.0f;
+    f32 m_userGyroThreshold = 0.0f;
+    u32 m_resetCounter = 0;
+    bool m_resetEnabled = true;
+    bool m_onlyAccelerometer = true;
+    bool m_calibrationMode = false;
+    std::size_t m_calibrationCounter = 0;
 };
-
-} // namespace InputModule

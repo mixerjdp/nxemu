@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "cpu_settings.h"
+#include "recompiler_log.h"
 #include <array>
 #include <atomic>
 #include <limits>
@@ -70,6 +71,10 @@ public:
     void OnCompilation(bool compiling) override
     {
         m_system.Timing().CpuCompilation(m_parent.m_coreIndex, compiling);
+    }
+    void OnBlockCompiled(uint64_t start_pc, const std::string & block_log) override
+    {
+        RecompilerLog::Write(m_parent.m_coreIndex, m_process.IsApplication(), start_pc, block_log);
     }
     std::optional<u32> MemoryReadCode(uint64_t vaddr) override
     {
@@ -189,11 +194,11 @@ public:
             break;
         case Dynarmic::A64::InstructionCacheOperation::InvalidateAllToPoUInnerSharable:
         default:
-            LOG_DEBUG(Core_ARM, "Unprocesseed instruction cache operation: {}", op);
+            LOG_DEBUG(Core_ARM, "Unprocessed instruction cache operation: {}", op);
             break;
         }
 
-        m_parent.m_jit->HaltExecution(Dynarmic::HaltReason::CacheInvalidation);
+        m_parent.m_jit->HaltExecution(CpuHaltReason::CacheInvalidation);
     }
 
     void ExceptionRaised(uint64_t pc, Dynarmic::A64::Exception exception) override
@@ -207,8 +212,8 @@ public:
         case Dynarmic::A64::Exception::Yield:
             return;
         case Dynarmic::A64::Exception::NoExecuteFault:
-            LOG_CRITICAL(Core_ARM, "Cannot execute instruction at unmapped address {:#016x}", pc);
-            ReturnException(pc, TranslateDynarmicHaltReason(CpuHaltReason::PrefetchAbort));
+            LOG_CRITICAL(Core_ARM, "Cannot execute instruction at unmapped address {:#018x}", pc);
+            ReturnException(pc, CpuHaltReason::PrefetchAbort);
             return;
         default:
             if (m_debugger_enabled)
@@ -218,7 +223,7 @@ public:
             else
             {
                 m_process.LogBacktrace(m_parent);
-                LOG_CRITICAL(Core_ARM, "ExceptionRaised(exception = {}, pc = {:08X}, code = {:08X})", static_cast<std::size_t>(exception), pc, m_memory.Read32(pc));
+                LOG_CRITICAL(Core_ARM, "ExceptionRaised(exception = {}, pc = {:#018x}, code = {:#010x})", static_cast<std::size_t>(exception), pc, m_memory.Read32(pc));
             }
         }
     }
@@ -226,7 +231,7 @@ public:
     void CallSVC(uint32_t svc) override
     {
         m_parent.m_svc = svc;
-        m_parent.m_jit->HaltExecution(TranslateDynarmicHaltReason(CpuHaltReason::SupervisorCall));
+        m_parent.m_jit->HaltExecution(CpuHaltReason::SupervisorCall);
     }
 
     void AddTicks(uint64_t ticks) override
@@ -271,7 +276,7 @@ public:
         if (!m_memory.IsValidVirtualAddressRange(addr, size))
         {
             LOG_CRITICAL(Core_ARM, "Stopping execution due to unmapped memory access at {:#x}", addr);
-            m_parent.m_jit->HaltExecution(TranslateDynarmicHaltReason(CpuHaltReason::DataAbort));
+            m_parent.m_jit->HaltExecution(CpuHaltReason::DataAbort);
             return false;
         }
         if (!m_debugger_enabled)
@@ -282,7 +287,7 @@ public:
         return true;
     }
 
-    void ReturnException(uint64_t pc, Dynarmic::HaltReason reason)
+    void ReturnException(uint64_t pc, CpuHaltReason reason)
     {
         m_parent.GetContext(m_parent.m_breakpoint_context);
         m_parent.m_breakpoint_context.pc = pc;
@@ -512,7 +517,7 @@ CpuHaltReason ArmDynarmic64::RunThread(IKernelThread * thread)
         };
         return m_jit->Run();
     }();
-    return TranslateHaltReason(result);
+    return result;
 }
 
 
@@ -528,7 +533,7 @@ CpuHaltReason ArmDynarmic64::StepThread(IKernelThread * thread)
         };
         return m_jit->Step();
     }();
-    return TranslateHaltReason(result);
+    return result;
 }
 
 void ArmDynarmic64::LockThread(IKernelThread * /*thread*/)
@@ -633,7 +638,7 @@ void ArmDynarmic64::SetWatchpointArray(const CpuDebugWatchpoint * watchpoints, u
 
 void ArmDynarmic64::SignalInterrupt(IKernelThread * /*thread*/)
 {
-    m_jit->HaltExecution(TranslateDynarmicHaltReason(CpuHaltReason::BreakLoop));
+    m_jit->HaltExecution(CpuHaltReason::BreakLoop);
 }
 
 void ArmDynarmic64::ClearInstructionCache()

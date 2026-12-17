@@ -32,7 +32,6 @@ if (CXX_CLANG)
 endif()
 
 add_library(nxemu-cpu SHARED
-    arm_dynarmic.cpp
     arm_dynarmic.h
     arm_dynarmic_32.cpp
     arm_dynarmic_64.cpp
@@ -43,8 +42,11 @@ add_library(nxemu-cpu SHARED
     jit_fuzz.cpp
     cpu_manager.h
     cpu_settings.cpp
+    cpu_halt_reason.h
     cpu_settings.h
     cpu_settings_identifiers.h
+    recompiler_log.cpp
+    recompiler_log.h
     patch/runtime_code_patch.h
     patch/patch_collection.cpp
     patch/patch_collection.h
@@ -346,6 +348,8 @@ if(ARCHITECTURE_x86_64)
         dynarmic/backend/x64/a32_emit_x64_memory.cpp
         dynarmic/backend/x64/a32_interface.cpp
         dynarmic/backend/x64/a32_jitstate.cpp
+        dynarmic/backend/x64/a64_block_log.cpp
+        dynarmic/backend/x64/a64_block_log.h
         dynarmic/backend/x64/a64_emit_x64.cpp
         dynarmic/backend/x64/a64_emit_x64_memory.cpp
         dynarmic/backend/x64/a64_interface.cpp
@@ -554,7 +558,8 @@ target_include_directories(nxemu-cpu PRIVATE
 
 # Optimize the x64 JIT together at link time in native MSVC Release builds.
 # Keep other compilers, architectures and configurations on their existing path.
-if(ARCHITECTURE_x86_64 AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+# A PGO build compiles the whole module with /GL instead.
+if(ARCHITECTURE_x86_64 AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND NXEMU_PGO STREQUAL "OFF")
     get_target_property(_nxemu_jit_sources nxemu-cpu SOURCES)
     foreach(_nxemu_jit_source IN LISTS _nxemu_jit_sources)
         if(_nxemu_jit_source MATCHES "^dynarmic/(backend/x64|frontend/A64|ir|common)/.*[.]cpp$"

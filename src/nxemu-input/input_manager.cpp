@@ -1,11 +1,54 @@
 #include "input_manager.h"
 #include "frontend_bridge.h"
-#include "input_common/drivers/android.h"
-#include "input_common/drivers/keyboard.h"
-#include "input_common/drivers/virtual_gamepad.h"
-#include "input_common/main.h"
+#include "drivers/keyboard.h"
+#include "drivers/mouse.h"
+#include "drivers/touch_screen.h"
+#include "drivers/virtual_amiibo.h"
+#include "drivers/virtual_gamepad.h"
+#include "input_engine.h"
+#include "input_poller.h"
+#include "stick_from_buttons.h"
+#include <cstring>
 #include <unordered_map>
 #include <vector>
+
+#ifdef HAVE_LIBUSB
+#include "drivers/gc_adapter.h"
+#endif
+#ifdef HAVE_SDL
+#include "drivers/sdl_driver.h"
+#include "joycon/joycon.h"
+#endif
+#ifdef ANDROID
+#include "drivers/android.h"
+#endif
+
+// Sticks made from keys ease toward their target, so they need a callback every PumpEvents, not only on key changes
+class InputUpdateEngine final :
+    public InputEngine
+{
+public:
+    explicit InputUpdateEngine(std::string name) :
+        InputEngine(std::move(name))
+    {
+        PreSetController(UPDATE_ENGINE_IDENTIFIER);
+    }
+
+    void PumpEvents()
+    {
+        SetButton(UPDATE_ENGINE_IDENTIFIER, 0, m_lastState);
+        m_lastState = !m_lastState;
+    }
+
+private:
+    static constexpr PadIdentifier UPDATE_ENGINE_IDENTIFIER = {
+        .guid = Common::UUID{},
+        .port = 0,
+        .pad = 0,
+    };
+
+    bool m_lastState = false;
+};
 
 namespace
 {
@@ -63,12 +106,11 @@ private:
 } // namespace
 
 InputManager::InputManager(ISystemModules & /*modules*/) :
-    m_inputSubsystem(std::make_unique<InputCommon::InputSubsystem>()),
     m_inputInitialized(false)
 {
     for (uint32_t player = 0; player < m_controllers.size(); player++)
     {
-        m_controllers[player] = std::make_unique<InputModule::InputController>(player);
+        m_controllers[player] = std::make_unique<InputController>(player);
     }
 }
 
@@ -77,7 +119,7 @@ InputManager::~InputManager()
     UnloadInputDevices();
     if (m_inputInitialized)
     {
-        m_inputSubsystem->Shutdown();
+        UnregisterEngines();
     }
 }
 
@@ -90,7 +132,7 @@ void InputManager::InitializeInput()
 {
     if (!m_inputInitialized)
     {
-        m_inputSubsystem->Initialize();
+        RegisterEngines();
         m_inputInitialized = true;
     }
     ReloadInputDevices();
@@ -98,7 +140,7 @@ void InputManager::InitializeInput()
 
 void InputManager::ReloadInputDevices()
 {
-    for (std::unique_ptr<InputModule::InputController> & controller : m_controllers)
+    for (std::unique_ptr<InputController> & controller : m_controllers)
     {
         controller->ReloadFromSettings();
     }
@@ -106,9 +148,87 @@ void InputManager::ReloadInputDevices()
     m_devices.ReloadFromSettings();
 }
 
+void InputManager::RegisterEngines()
+{
+#ifdef ANDROID
+    // Android offers only controllers as mapping sources
+    constexpr bool LIST_KEYBOARD_AND_MOUSE = false;
+#else
+    constexpr bool LIST_KEYBOARD_AND_MOUSE = true;
+#endif
+
+    m_updateEngine = RegisterEngine<InputUpdateEngine>("updater", {});
+    m_keyboard = RegisterEngine<KeyboardDriver>("keyboard", {.listDevices = LIST_KEYBOARD_AND_MOUSE, .mappable = true});
+    RegisterEngine<MouseDriver>("mouse", {.listDevices = LIST_KEYBOARD_AND_MOUSE, .mappable = true, .controller = true});
+    m_touchScreen = RegisterEngine<TouchScreenDriver>("touch", {});
+#ifdef HAVE_LIBUSB
+    RegisterEngine<GCAdapter>("gcpad", {.listDevices = true, .mappable = true, .controller = true});
+#endif
+#ifdef ANDROID
+    m_android = RegisterEngine<AndroidDriver>("android", {.listDevices = true, .mappable = true, .controller = true});
+#endif
+    RegisterEngine<VirtualAmiibo>("virtual_amiibo", {});
+    m_virtualGamepad = RegisterEngine<VirtualGamepad>("virtual_gamepad", {.controller = true});
+#ifdef HAVE_SDL
+    // SDL must start before the Joy-Con driver, which uses SDL's HID API
+    m_sdl = RegisterEngine<SDLDriver>("sdl", {.listDevices = true, .mappable = true, .controller = true});
+    RegisterEngine<Joycons>("joycon", {.listDevices = true, .mappable = true, .controller = true});
+#endif
+
+    RegisterInputFactory("analog_from_button", std::make_shared<StickFromButton>());
+}
+
+template <typename Engine>
+Engine * InputManager::RegisterEngine(const char * name, InputEngineRole role)
+{
+    std::shared_ptr<Engine> engine = std::make_shared<Engine>(name);
+    engine->SetMappingCallback({[this](const MappingData & data) { m_mappingFactory.RegisterInput(data); }});
+    RegisterInputFactory(name, std::make_shared<InputFactory>(engine));
+    RegisterOutputFactory(name, std::make_shared<OutputFactory>(engine));
+    m_engines.push_back({engine, role});
+    return engine.get();
+}
+
+void InputManager::UnregisterEngines()
+{
+    UnregisterInputFactory("analog_from_button");
+
+    m_updateEngine = nullptr;
+    m_keyboard = nullptr;
+    m_touchScreen = nullptr;
+    m_virtualGamepad = nullptr;
+#ifdef HAVE_SDL
+    m_sdl = nullptr;
+#endif
+#ifdef ANDROID
+    m_android = nullptr;
+#endif
+
+    for (InputEngineEntry & entry : m_engines)
+    {
+        UnregisterInputFactory(entry.engine->GetEngineName());
+        UnregisterOutputFactory(entry.engine->GetEngineName());
+        entry.engine.reset();
+    }
+    m_engines.clear();
+}
+
+InputEngine * InputManager::FindMappableEngine(const IParamPackage & params) const
+{
+    const char * name = params.GetString("engine", "");
+    for (const InputEngineEntry & entry : m_engines)
+    {
+        if (entry.role.mappable && entry.engine->GetEngineName() == name)
+        {
+            return entry.engine.get();
+        }
+    }
+    return nullptr;
+}
+
 void InputManager::UnloadInputDevices()
 {
-    for (std::unique_ptr<InputModule::InputController> & controller : m_controllers)
+    for (std::unique_ptr<InputController> & controller : m_controllers)
     {
         controller->UnloadInput();
     }
@@ -165,56 +285,93 @@ IInputAndroid * InputManager::Android()
 
 void InputManager::KeyboardKeyPress(int modifier, int keyIndex, int keyCode)
 {
-    InputCommon::Keyboard * const keyboard = m_inputSubsystem->GetKeyboard();
-    if (keyboard == nullptr)
+    if (m_keyboard == nullptr)
     {
         return;
     }
-    keyboard->SetKeyboardModifiers(modifier);
-    keyboard->PressKeyboardKey(keyIndex);
+    m_keyboard->SetKeyboardModifiers(modifier);
+    m_keyboard->PressKeyboardKey(keyIndex);
     if (keyCode != 0)
     {
-        keyboard->PressKey(keyCode);
+        m_keyboard->PressKey(keyCode);
     }
-    m_inputSubsystem->PumpEvents();
+    PumpEvents();
 }
 
 void InputManager::KeyboardKeyRelease(int modifier, int keyIndex, int keyCode)
 {
-    InputCommon::Keyboard * const keyboard = m_inputSubsystem->GetKeyboard();
-    if (keyboard == nullptr)
+    if (m_keyboard == nullptr)
     {
         return;
     }
-    keyboard->SetKeyboardModifiers(modifier);
-    keyboard->ReleaseKeyboardKey(keyIndex);
+    m_keyboard->SetKeyboardModifiers(modifier);
+    m_keyboard->ReleaseKeyboardKey(keyIndex);
     if (keyCode != 0)
     {
-        keyboard->ReleaseKey(keyCode);
+        m_keyboard->ReleaseKey(keyCode);
     }
-    m_inputSubsystem->PumpEvents();
+    PumpEvents();
 }
 
 void InputManager::PumpEvents()
 {
-    m_inputSubsystem->PumpEvents();
+    if (m_updateEngine != nullptr)
+    {
+        m_updateEngine->PumpEvents();
+    }
+#ifdef HAVE_SDL
+    if (m_sdl != nullptr)
+    {
+        m_sdl->PumpEvents();
+    }
+#endif
 }
 
 void InputManager::SetVirtualButtonState(uint32_t player, uint32_t button, bool pressed)
 {
-    InputCommon::VirtualGamepad * const virtual_gamepad = m_inputSubsystem->GetVirtualGamepad();
-    if (virtual_gamepad != nullptr)
+    if (m_virtualGamepad != nullptr)
     {
-        virtual_gamepad->SetButtonState(player, static_cast<int>(button), pressed);
+        m_virtualGamepad->SetButtonState(player, static_cast<int>(button), pressed);
     }
 }
 
 void InputManager::SetVirtualAnalogState(uint32_t player, uint32_t stick, float x, float y)
 {
-    InputCommon::VirtualGamepad * const virtual_gamepad = m_inputSubsystem->GetVirtualGamepad();
-    if (virtual_gamepad != nullptr)
+    if (m_virtualGamepad != nullptr)
     {
-        virtual_gamepad->SetStickPosition(player, static_cast<int>(stick), x, y);
+        m_virtualGamepad->SetStickPosition(player, static_cast<int>(stick), x, y);
+    }
+}
+
+void InputManager::SetVirtualMotionState(uint32_t player, uint64_t deltaMicroseconds, float gyroX, float gyroY, float gyroZ, float accelX, float accelY, float accelZ)
+{
+    if (m_virtualGamepad != nullptr)
+    {
+        m_virtualGamepad->SetMotionState(player, deltaMicroseconds, gyroX, gyroY, gyroZ, accelX, accelY, accelZ);
+    }
+}
+
+void InputManager::TouchPressed(uint32_t finger, float x, float y)
+{
+    if (m_touchScreen != nullptr)
+    {
+        m_touchScreen->TouchPressed(x, y, finger);
+    }
+}
+
+void InputManager::TouchMoved(uint32_t finger, float x, float y)
+{
+    if (m_touchScreen != nullptr)
+    {
+        m_touchScreen->TouchMoved(x, y, finger);
+    }
+}
+
+void InputManager::TouchReleased(uint32_t finger)
+{
+    if (m_touchScreen != nullptr)
+    {
+        m_touchScreen->TouchReleased(finger);
     }
 }
 
@@ -229,47 +386,88 @@ IInputMapping & InputManager::Mapping(uint32_t player)
 
 IParamPackageList * InputManager::GetInputDevices() const
 {
-    return new IParamPackageListImpl(m_inputSubsystem->GetInputDevices());
+    std::vector<Common::ParamPackage> devices = {
+        Common::ParamPackage{{"display", "Any"}, {"engine", "any"}},
+    };
+    for (const InputEngineEntry & entry : m_engines)
+    {
+        if (entry.role.listDevices)
+        {
+            std::vector<Common::ParamPackage> engineDevices = entry.engine->GetInputDevices();
+            devices.insert(devices.end(), engineDevices.begin(), engineDevices.end());
+        }
+    }
+    return new IParamPackageListImpl(devices);
 }
 
 ButtonNames InputManager::GetButtonName(const IParamPackage & param) const
 {
-    return m_inputSubsystem->GetButtonName(param);
+    if (!param.Has("engine") || std::strcmp(param.GetString("engine", ""), "any") == 0)
+    {
+        return ButtonNames::Undefined;
+    }
+    InputEngine * engine = FindMappableEngine(param);
+    return engine != nullptr ? engine->GetUIName(param) : ButtonNames::Invalid;
 }
 
 bool InputManager::IsController(const IParamPackage & param) const
 {
-    return m_inputSubsystem->IsController(param);
+    const char * name = param.GetString("engine", "");
+    for (const InputEngineEntry & entry : m_engines)
+    {
+        if (entry.role.controller && entry.engine->GetEngineName() == name)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 IButtonMappingList * InputManager::GetButtonMappingForDevice(const IParamPackage & device) const
 {
-    return new IButtonMappingListImpl(m_inputSubsystem->GetButtonMappingForDevice(device));
+    InputEngine * engine = FindMappableEngine(device);
+    return new IButtonMappingListImpl(engine != nullptr ? engine->GetButtonMappingForDevice(device) : ButtonMapping{});
 }
 
 IButtonMappingList * InputManager::GetAnalogMappingForDevice(const IParamPackage & device) const
 {
-    return new IButtonMappingListImpl(m_inputSubsystem->GetAnalogMappingForDevice(device));
+    InputEngine * engine = FindMappableEngine(device);
+    return new IButtonMappingListImpl(engine != nullptr ? engine->GetAnalogMappingForDevice(device) : AnalogMapping{});
 }
 
 IButtonMappingList * InputManager::GetMotionMappingForDevice(const IParamPackage & device) const
 {
-    return new IButtonMappingListImpl(m_inputSubsystem->GetMotionMappingForDevice(device));
+    InputEngine * engine = FindMappableEngine(device);
+    return new IButtonMappingListImpl(engine != nullptr ? engine->GetMotionMappingForDevice(device) : MotionMapping{});
 }
 
 void InputManager::BeginMapping(PollingInputType type)
 {
-    m_inputSubsystem->BeginMapping(type);
+    for (InputEngineEntry & entry : m_engines)
+    {
+        if (entry.role.mappable)
+        {
+            entry.engine->BeginConfiguration();
+        }
+    }
+    m_mappingFactory.BeginMapping(type);
 }
 
 void InputManager::StopMapping()
 {
-    m_inputSubsystem->StopMapping();
+    for (InputEngineEntry & entry : m_engines)
+    {
+        if (entry.role.mappable)
+        {
+            entry.engine->EndConfiguration();
+        }
+    }
+    m_mappingFactory.StopMapping();
 }
 
 IParamPackage * InputManager::GetNextInput() const
 {
-    return new IParamPackageImpl(m_inputSubsystem->GetNextInput());
+    return new IParamPackageImpl(m_mappingFactory.GetNextInput());
 }
 
 void InputManager::RegisterController(void * j_input_device)
@@ -279,10 +477,9 @@ void InputManager::RegisterController(void * j_input_device)
     {
         return;
     }
-    InputCommon::Android * android = m_inputSubsystem->GetAndroid();
-    if (android != nullptr)
+    if (m_android != nullptr)
     {
-        android->RegisterController((jobject)j_input_device);
+        m_android->RegisterController((jobject)j_input_device);
     }
 #else
     (void)j_input_device;
@@ -292,10 +489,9 @@ void InputManager::RegisterController(void * j_input_device)
 void InputManager::SetButtonState(const char * guid, int32_t port, int32_t button_id, bool pressed)
 {
 #ifdef ANDROID
-    InputCommon::Android * android = m_inputSubsystem->GetAndroid();
-    if (android != nullptr && guid != nullptr)
+    if (m_android != nullptr && guid != nullptr)
     {
-        android->SetButtonState(guid, static_cast<size_t>(port), button_id, pressed);
+        m_android->SetButtonState(guid, static_cast<size_t>(port), button_id, pressed);
     }
 #else
     (void)guid;
@@ -308,10 +504,9 @@ void InputManager::SetButtonState(const char * guid, int32_t port, int32_t butto
 void InputManager::SetAxisPosition(const char * guid, int32_t port, int32_t axis_id, float value)
 {
 #ifdef ANDROID
-    InputCommon::Android * android = m_inputSubsystem->GetAndroid();
-    if (android != nullptr && guid != nullptr)
+    if (m_android != nullptr && guid != nullptr)
     {
-        android->SetAxisPosition(guid, static_cast<size_t>(port), axis_id, value);
+        m_android->SetAxisPosition(guid, static_cast<size_t>(port), axis_id, value);
     }
 #else
     (void)guid;

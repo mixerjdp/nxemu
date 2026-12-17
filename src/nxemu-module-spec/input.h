@@ -440,9 +440,6 @@ struct AnalogProperties
     // Drift correction applied to the raw data
     float offset;
     bool inverted;
-    // Invert the state if it's converted to a button
-    bool inverted_button;
-    bool toggle;
 };
 
 struct AnalogStatus
@@ -472,10 +469,6 @@ typedef struct
 {
     unsigned char uuid[16];
     bool value;
-    bool inverted;
-    bool toggle;
-    bool turbo;
-    bool locked; // Internal lock for the toggle status
 } button_status_t;
 
 typedef void(CALL * ControllerEventCallback)(ControllerTriggerType type, void * user);
@@ -585,7 +578,7 @@ struct InputBodyColor
 // One controller's host input, already converted to the values the Switch reports
 struct InputControllerState
 {
-    uint64_t npad_buttons;     // nn::hid::NpadButton, stick directions and turbo applied
+    uint64_t npad_buttons;     // nn::hid::NpadButton, stick directions applied
     uint32_t debug_pad_buttons; // nn::hid::DebugPadButton
     bool home;
     bool capture;
@@ -692,7 +685,7 @@ nxinterface IInputController
 {
     // Read by the operating system
     virtual void GetState(InputControllerState & state) const = 0;
-    virtual void StatusUpdate() = 0; // once per npad update, drives turbo buttons and motion that needs polling
+    virtual void StatusUpdate() = 0; // once per npad update, drives motion that needs polling
     virtual uint32_t GetCameraData(uint64_t & sample, InputCameraFormat & format, uint8_t * data, uint32_t dataSize) const = 0;
     virtual void GetNfcStatus(InputNfcStatus & status) const = 0;
 
@@ -761,6 +754,12 @@ nxinterface IInputHost
     // The on screen gamepad
     virtual void SetVirtualButtonState(uint32_t player, uint32_t button, bool pressed) = 0;
     virtual void SetVirtualAnalogState(uint32_t player, uint32_t stick, float x, float y) = 0;
+    // The device's own sensors: gyro in rotations per second, accelerometer in G
+    virtual void SetVirtualMotionState(uint32_t player, uint64_t deltaMicroseconds, float gyroX, float gyroY, float gyroZ, float accelX, float accelY, float accelZ) = 0;
+    // Positions from 0 to 1 across the emulated touch screen
+    virtual void TouchPressed(uint32_t finger, float x, float y) = 0;
+    virtual void TouchMoved(uint32_t finger, float x, float y) = 0;
+    virtual void TouchReleased(uint32_t finger) = 0;
 };
 
 // Gamepads the Android frontend reports

@@ -3,14 +3,19 @@
 #include "input_console.h"
 #include "input_controller.h"
 #include "input_devices.h"
+#include "input_mapping.h"
 #include <array>
 #include <memory>
 #include <nxemu-module-spec/input.h>
+#include <vector>
 
-namespace InputCommon
-{
-class InputSubsystem;
-}
+class AndroidDriver;
+class InputEngine;
+class InputUpdateEngine;
+class KeyboardDriver;
+class SDLDriver;
+class TouchScreenDriver;
+class VirtualGamepad;
 
 class InputManager :
     public IInput,
@@ -40,6 +45,10 @@ public:
     void PumpEvents() override;
     void SetVirtualButtonState(uint32_t player, uint32_t button, bool pressed) override;
     void SetVirtualAnalogState(uint32_t player, uint32_t stick, float x, float y) override;
+    void SetVirtualMotionState(uint32_t player, uint64_t deltaMicroseconds, float gyroX, float gyroY, float gyroZ, float accelX, float accelY, float accelZ) override;
+    void TouchPressed(uint32_t finger, float x, float y) override;
+    void TouchMoved(uint32_t finger, float x, float y) override;
+    void TouchReleased(uint32_t finger) override;
 
     // IInputConfig
     IInputMapping & Mapping(uint32_t player) override;
@@ -63,11 +72,40 @@ private:
     InputManager(const InputManager &) = delete;
     InputManager & operator=(const InputManager &) = delete;
 
+    struct InputEngineRole
+    {
+        bool listDevices = false;
+        bool mappable = false;
+        bool controller = false;
+    };
+
+    struct InputEngineEntry
+    {
+        std::shared_ptr<InputEngine> engine;
+        InputEngineRole role;
+    };
+
+    void RegisterEngines();
+    void UnregisterEngines();
+    template <typename Engine>
+    Engine * RegisterEngine(const char * name, InputEngineRole role);
+    InputEngine * FindMappableEngine(const IParamPackage & params) const;
     void UnloadInputDevices();
 
-    std::unique_ptr<InputCommon::InputSubsystem> m_inputSubsystem;
     bool m_inputInitialized;
-    std::array<std::unique_ptr<InputModule::InputController>, INPUT_MAX_PLAYERS> m_controllers;
-    InputModule::InputConsole m_console;
-    InputModule::InputDevices m_devices;
+    std::vector<InputEngineEntry> m_engines;
+    InputUpdateEngine * m_updateEngine = nullptr;
+    KeyboardDriver * m_keyboard = nullptr;
+    TouchScreenDriver * m_touchScreen = nullptr;
+    VirtualGamepad * m_virtualGamepad = nullptr;
+#ifdef HAVE_SDL
+    SDLDriver * m_sdl = nullptr;
+#endif
+#ifdef ANDROID
+    AndroidDriver * m_android = nullptr;
+#endif
+    mutable MappingFactory m_mappingFactory; // GetNextInput is const in the spec but takes from the queue
+    std::array<std::unique_ptr<InputController>, INPUT_MAX_PLAYERS> m_controllers;
+    InputConsole m_console;
+    InputDevices m_devices;
 };

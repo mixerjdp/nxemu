@@ -16,6 +16,9 @@
 #include <mcl/bit_cast.hpp>
 #include <mcl/scope_exit.hpp>
 
+#include "cpu_settings.h"
+#include "recompiler_log.h"
+#include "dynarmic/backend/x64/a64_block_log.h"
 #include "dynarmic/backend/x64/a64_emit_x64.h"
 #include "dynarmic/backend/x64/a64_jitstate.h"
 #include "dynarmic/backend/x64/block_of_code.h"
@@ -28,6 +31,7 @@
 #include "dynarmic/interface/A64/a64.h"
 #include "dynarmic/ir/basic_block.h"
 #include "dynarmic/ir/opt/passes.h"
+#include "cpu_halt_reason.h"
 
 namespace Dynarmic::A64 {
 
@@ -175,9 +179,9 @@ public:
         shared->Detach(&core_link, fast_dispatch_table.get());
     }
 
-    HaltReason Run() {
+    CpuHaltReason Run() {
         ASSERT(!is_executing);
-        HandleHalt(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
+        HandleHalt(static_cast<CpuHaltReason>(Atomic::Load(&jit_state.halt_reason)));
 
         is_executing = true;
         SCOPE_EXIT {
@@ -186,7 +190,7 @@ public:
 
         // TODO: Check code alignment
 
-        HaltReason hr;
+        CpuHaltReason hr;
         {
             EnterJit();
             SCOPE_EXIT {
@@ -212,16 +216,16 @@ public:
         return hr;
     }
 
-    HaltReason Step() {
+    CpuHaltReason Step() {
         ASSERT(!is_executing);
-        HandleHalt(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
+        HandleHalt(static_cast<CpuHaltReason>(Atomic::Load(&jit_state.halt_reason)));
 
         is_executing = true;
         SCOPE_EXIT {
             this->is_executing = false;
         };
 
-        HaltReason hr;
+        CpuHaltReason hr;
         {
             EnterJit();
             SCOPE_EXIT {
@@ -253,11 +257,11 @@ public:
         SetCoreContext();
     }
 
-    void HaltExecution(HaltReason hr) {
+    void HaltExecution(CpuHaltReason hr) {
         Atomic::Or(&jit_state.halt_reason, static_cast<u32>(hr));
     }
 
-    void ClearHalt(HaltReason hr) {
+    void ClearHalt(CpuHaltReason hr) {
         Atomic::And(&jit_state.halt_reason, ~static_cast<u32>(hr));
     }
 
@@ -404,11 +408,11 @@ private:
         core_link.in_jit.store(false, std::memory_order_release);
     }
 
-    void HandleHalt(HaltReason hr) {
-        if (!Has(hr, HaltReason::CacheInvalidation)) {
+    void HandleHalt(CpuHaltReason hr) {
+        if (!HasHaltReason(hr, CpuHaltReason::CacheInvalidation)) {
             return;
         }
-        ClearHalt(HaltReason::CacheInvalidation);
+        ClearHalt(CpuHaltReason::CacheInvalidation);
         if (shared->clear_pending.load(std::memory_order_seq_cst)) {
             shared->ApplyClear();
         }
@@ -483,7 +487,15 @@ private:
         A64::TranslationOptions options{conf.define_unpredictable_behaviour, conf.wall_clock_cntpct};
         // Test variant bit 64 turns side exits off (the translation before them)
         options.side_exits = conf.HasOptimization(OptimizationFlag::BlockLinking) && (conf.test_variant & 64) == 0;
+        const bool log_block = cpuSettings.record_recompiler_asm && RecompilerLog::CanRecord();
+        A64BlockLog block_log;
+        if (log_block) {
+            options.guest_log = &block_log.guest;
+        }
         A64::Translate(ir_block, descriptor, get_code, options);
+        if (log_block) {
+            block_log.ir_after_translation = ir_block.size();
+        }
         Optimization::PolyfillPass(ir_block, shared->polyfill_options);
         Optimization::A64CallbackConfigPass(ir_block, conf);
         Optimization::NamingPass(ir_block);
@@ -501,7 +513,10 @@ private:
         if (!conf.HasOptimization(OptimizationFlag::DisableVerification)) {
             Optimization::VerificationPass(ir_block);
         }
-        const CodePtr entrypoint = emitter.Emit(ir_block).entrypoint;
+        const CodePtr entrypoint = emitter.Emit(ir_block, log_block ? &block_log : nullptr).entrypoint;
+        if (log_block) {
+            conf.callbacks->OnBlockCompiled(descriptor.PC(), FormatA64BlockLog(ir_block, block_log));
+        }
         emitter.InsertFastDispatch(fast_dispatch_table.get(), current_location.Value(), entrypoint);
         return entrypoint;
     }
@@ -539,7 +554,7 @@ void SharedCodeCache::Detach(Core* core, A64EmitX64::FastDispatchTable* table) {
 void SharedCodeCache::HaltAll() {
     std::scoped_lock lock{cores_mutex};
     for (Core* core : cores) {
-        Atomic::Or(&core->jit_state->halt_reason, static_cast<u32>(HaltReason::CacheInvalidation));
+        Atomic::Or(&core->jit_state->halt_reason, static_cast<u32>(CpuHaltReason::CacheInvalidation));
     }
 }
 
@@ -603,11 +618,11 @@ Jit::Jit(UserConfig conf)
 
 Jit::~Jit() = default;
 
-HaltReason Jit::Run() {
+CpuHaltReason Jit::Run() {
     return impl->Run();
 }
 
-HaltReason Jit::Step() {
+CpuHaltReason Jit::Step() {
     return impl->Step();
 }
 
@@ -627,11 +642,11 @@ void Jit::Reset() {
     impl->Reset();
 }
 
-void Jit::HaltExecution(HaltReason hr) {
+void Jit::HaltExecution(CpuHaltReason hr) {
     impl->HaltExecution(hr);
 }
 
-void Jit::ClearHalt(HaltReason hr) {
+void Jit::ClearHalt(CpuHaltReason hr) {
     impl->ClearHalt(hr);
 }
 

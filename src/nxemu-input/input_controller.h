@@ -10,19 +10,16 @@
 #include <utility>
 #include <vector>
 
+#include "device_interface.h"
 #include "motion_input.h"
+#include "switch_hid_types.h"
 #include "yuzu_common/common_funcs.h"
 #include "yuzu_common/common_types.h"
-#include "input_common/input.h"
 #include "yuzu_common/param_package.h"
-#include "switch_hid_types.h"
 #include <nxemu-module-spec/input.h>
 
-namespace InputModule
-{
-// The host side of one emulated controller: the player settings, the mapped devices and the state
-// they produce. The operating system owns the live Switch side (npad style, connected state,
-// supported styles) and reads its starting values from the player settings.
+// The host side of one emulated controller: player settings, mapped devices and the state they produce.
+// The operating system owns the live Switch side and reads its starting values from the player settings.
 class InputController :
     public IInputController,
     public IInputMapping
@@ -34,7 +31,6 @@ public:
     YUZU_NON_COPYABLE(InputController);
     YUZU_NON_MOVEABLE(InputController);
 
-    /// Removes all callbacks created from input devices
     void UnloadInput();
 
     // IInputController
@@ -44,7 +40,7 @@ public:
     void GetNfcStatus(InputNfcStatus & status) const override;
     bool SetVibration(InputDeviceIndex device, const InputVibration & vibration) override;
     bool IsVibrationEnabled(InputDeviceIndex device) const override;
-    InputDriverResult SetPollingMode(InputDeviceIndex device, InputPollingMode mode) override;
+    InputDriverResult SetPollingMode(InputDeviceIndex device, InputPollingMode polling_mode) override;
     bool SetCameraFormat(InputCameraFormat format) override;
     void SetLedPattern(bool led1, bool led2, bool led3, bool led4) override;
     void SetGyroscopeZeroDriftMode(InputGyroscopeZeroDriftMode mode) override;
@@ -74,48 +70,50 @@ public:
     SticksValues GetSticksValues() const override;
 
 private:
-    static constexpr std::size_t max_emulated_controllers = 2;
-    static constexpr std::size_t output_devices_size = 4;
+    static constexpr std::size_t MAX_EMULATED_CONTROLLERS = 2;
+    static constexpr std::size_t OUTPUT_DEVICE_LEFT = 0;
+    static constexpr std::size_t OUTPUT_DEVICE_RIGHT = 1;
+    static constexpr std::size_t OUTPUT_DEVICE_VIRTUAL_NFC = 2;
+    static constexpr std::size_t OUTPUT_DEVICE_ANDROID = 3;
+    static constexpr std::size_t OUTPUT_DEVICE_COUNT = 4;
 
-    using InputDevicePtr = std::unique_ptr<Common::Input::InputDevice>;
+    using InputDevicePtr = std::unique_ptr<InputDevice>;
     using ButtonDevices = std::array<InputDevicePtr, (size_t)NativeButtonValues::NumButtons>;
     using StickDevices = std::array<InputDevicePtr, (size_t)NativeAnalogValues::NumAnalogs>;
     using ControllerMotionDevices = std::array<InputDevicePtr, (size_t)NativeMotionValues::NumMotions>;
     using TriggerDevices = std::array<InputDevicePtr, (size_t)PadTrigger::NumTriggers>;
-    using EmulatedDevices = std::array<InputDevicePtr, max_emulated_controllers>;
-    using OutputDevices = std::array<std::unique_ptr<Common::Input::OutputDevice>, output_devices_size>;
+    using EmulatedDevices = std::array<InputDevicePtr, MAX_EMULATED_CONTROLLERS>;
+    using OutputDevices = std::array<std::unique_ptr<OutputDevice>, OUTPUT_DEVICE_COUNT>;
 
     using ButtonParams = std::array<Common::ParamPackage, (size_t)NativeButtonValues::NumButtons>;
     using StickParams = std::array<Common::ParamPackage, (size_t)NativeAnalogValues::NumAnalogs>;
     using ControllerMotionParams = std::array<Common::ParamPackage, (size_t)NativeMotionValues::NumMotions>;
     using TriggerParams = std::array<Common::ParamPackage, (size_t)PadTrigger::NumTriggers>;
-    using EmulatedParams = std::array<Common::ParamPackage, max_emulated_controllers>;
-    using OutputParams = std::array<Common::ParamPackage, output_devices_size>;
+    using EmulatedParams = std::array<Common::ParamPackage, MAX_EMULATED_CONTROLLERS>;
+    using OutputParams = std::array<Common::ParamPackage, OUTPUT_DEVICE_COUNT>;
 
     struct ControllerMotionInfo
     {
-        Common::Input::MotionStatus raw_status{};
+        MotionStatus raw_status{};
         MotionInput emulated{};
     };
 
-    static constexpr InputPowerInfo FullPowerInfo{false, false, static_cast<uint32_t>(SwitchHid::NpadBatteryLevel::Full)};
+    static constexpr InputPowerInfo BATTERY_FULL_POWER_INFO{false, false, static_cast<uint32_t>(SwitchHid_NpadBatteryLevel::Full)};
 
     struct ControllerStatus
     {
-        // Data from input_common
-        std::array<Common::Input::ButtonStatus, (size_t)NativeButtonValues::NumButtons> button_values{};
+        std::array<ButtonStatus, (size_t)NativeButtonValues::NumButtons> button_values{};
         SticksValues stick_values{};
         std::array<ControllerMotionInfo, (size_t)NativeMotionValues::NumMotions> motion_values{};
-        std::array<Common::Input::TriggerStatus, (size_t)PadTrigger::NumTriggers> trigger_values{};
-        std::array<Common::Input::BodyColorStatus, max_emulated_controllers> color_values{};
-        std::array<Common::Input::BatteryStatus, max_emulated_controllers> battery_values{};
-        Common::Input::CameraStatus camera_values{};
+        std::array<TriggerStatus, (size_t)PadTrigger::NumTriggers> trigger_values{};
+        std::array<InputBodyColor, MAX_EMULATED_CONTROLLERS> color_values{};
+        std::array<BatteryStatus, MAX_EMULATED_CONTROLLERS> battery_values{};
+        CameraStatus camera_values{};
         uint64_t camera_sample{};
-        Common::Input::NfcStatus nfc_values{};
+        InputNfcStatus nfc_values{.state = InputNfcState::Unknown};
 
-        // Data for the operating system
-        SwitchHid::NpadButtonState npad_button_state{};
-        SwitchHid::DebugPadButton debug_pad_button_state{};
+        SwitchHid_NpadButtonState npad_button_state{};
+        SwitchHid_DebugPadButton debug_pad_button_state{};
         bool home{};
         bool capture{};
         InputStick left_stick{};
@@ -126,76 +124,72 @@ private:
         bool right_trigger_pressed{};
         MotionState motion_state{};
         // Devices that never report a battery read as full, as on the Switch
-        std::array<InputPowerInfo, 3> battery_state{FullPowerInfo, FullPowerInfo, FullPowerInfo};
+        std::array<InputPowerInfo, 3> battery_state{BATTERY_FULL_POWER_INFO, BATTERY_FULL_POWER_INFO, BATTERY_FULL_POWER_INFO};
         float ring_force{};
-        Common::Input::PollingMode left_polling_mode{};
-        Common::Input::PollingMode right_polling_mode{};
+        InputPollingMode left_polling_mode{};
+        InputPollingMode right_polling_mode{};
     };
 
     void LoadDevices();
     void LoadVirtualGamepadParams();
     void ReloadInput();
 
-    void SetButton(const Common::Input::CallbackStatus & callback, std::size_t index, Common::UUID uuid);
-    void SetStick(const Common::Input::CallbackStatus & callback, std::size_t index, Common::UUID uuid);
-    void SetTrigger(const Common::Input::CallbackStatus & callback, std::size_t index, Common::UUID uuid);
-    void SetMotion(const Common::Input::CallbackStatus & callback, std::size_t index);
-    void SetColors(const Common::Input::CallbackStatus & callback, std::size_t index);
-    void SetBattery(const Common::Input::CallbackStatus & callback, std::size_t index);
-    void SetCamera(const Common::Input::CallbackStatus & callback);
-    void SetRingAnalog(const Common::Input::CallbackStatus & callback);
-    void SetNfc(const Common::Input::CallbackStatus & callback);
+    void SetButton(const CallbackStatus & callback, std::size_t index, Common::UUID uuid);
+    void SetStick(const CallbackStatus & callback, std::size_t index, Common::UUID uuid);
+    void SetTrigger(const CallbackStatus & callback, std::size_t index, Common::UUID uuid);
+    void SetMotion(const CallbackStatus & callback, std::size_t index);
+    void SetColors(const CallbackStatus & callback, std::size_t index);
+    void SetBattery(const CallbackStatus & callback, std::size_t index);
+    void SetCamera(const CallbackStatus & callback);
+    void SetRingAnalog(const CallbackStatus & callback);
+    void SetNfc(const CallbackStatus & callback);
+    void UpdateMotionState(std::size_t index);
 
     std::vector<Common::ParamPackage> MappedDevices() const;
-    SwitchHid::NpadButton GetTurboButtonMask() const;
     void TriggerOnChange(ControllerTriggerType type);
 
-    const uint32_t player_index;
+    const uint32_t m_playerIndex;
     // Virtual devices (amiibo, ring) are only mapped to the first player and handheld
-    const bool has_virtual_devices;
+    const bool m_hasVirtualDevices;
 
-    bool is_initialized{false};
-    f32 motion_sensitivity{MotionInput::IsAtRestStandard};
-    u32 turbo_button_state{0};
-    std::array<SwitchHid::VibrationValue, 2> last_vibration_value{SwitchHid::DEFAULT_VIBRATION_VALUE, SwitchHid::DEFAULT_VIBRATION_VALUE};
-    std::array<std::chrono::steady_clock::time_point, 2> last_vibration_timepoint{};
+    bool m_isInitialized{false};
+    f32 m_motionSensitivity{MotionInput::AT_REST_THRESHOLD_STANDARD};
+    std::array<SwitchHid_VibrationValue, 2> m_lastVibrationValue{SWITCHHID_DEFAULT_VIBRATION_VALUE, SWITCHHID_DEFAULT_VIBRATION_VALUE};
+    std::array<std::chrono::steady_clock::time_point, 2> m_lastVibrationTimepoint{};
 
-    ButtonParams button_params;
-    StickParams stick_params;
-    ControllerMotionParams motion_params;
-    TriggerParams trigger_params;
-    EmulatedParams battery_params;
-    EmulatedParams color_params;
-    EmulatedParams camera_params;
-    EmulatedParams ring_params;
-    EmulatedParams nfc_params;
-    Common::ParamPackage android_params;
-    OutputParams output_params;
+    ButtonParams m_buttonParams;
+    StickParams m_stickParams;
+    ControllerMotionParams m_motionParams;
+    TriggerParams m_triggerParams;
+    EmulatedParams m_batteryParams;
+    EmulatedParams m_colorParams;
+    EmulatedParams m_cameraParams;
+    EmulatedParams m_ringParams;
+    EmulatedParams m_nfcParams;
+    Common::ParamPackage m_androidParams;
+    OutputParams m_outputParams;
 
-    ButtonDevices button_devices;
-    StickDevices stick_devices;
-    ControllerMotionDevices motion_devices;
-    TriggerDevices trigger_devices;
-    EmulatedDevices battery_devices;
-    EmulatedDevices color_devices;
-    EmulatedDevices camera_devices;
-    EmulatedDevices ring_analog_devices;
-    EmulatedDevices nfc_devices;
-    OutputDevices output_devices;
+    ButtonDevices m_buttonDevices;
+    StickDevices m_stickDevices;
+    ControllerMotionDevices m_motionDevices;
+    TriggerDevices m_triggerDevices;
+    EmulatedDevices m_batteryDevices;
+    EmulatedDevices m_colorDevices;
+    EmulatedDevices m_cameraDevices;
+    EmulatedDevices m_ringAnalogDevices;
+    EmulatedDevices m_nfcDevices;
+    OutputDevices m_outputDevices;
 
-    // Virtual gamepad devices
-    ButtonParams virtual_button_params;
-    StickParams virtual_stick_params;
-    ControllerMotionParams virtual_motion_params;
-    ButtonDevices virtual_button_devices;
-    StickDevices virtual_stick_devices;
-    ControllerMotionDevices virtual_motion_devices;
+    ButtonParams m_virtualButtonParams;
+    StickParams m_virtualStickParams;
+    ControllerMotionParams m_virtualMotionParams;
+    ButtonDevices m_virtualButtonDevices;
+    StickDevices m_virtualStickDevices;
+    ControllerMotionDevices m_virtualMotionDevices;
 
-    mutable std::mutex mutex;
-    mutable std::mutex callback_mutex;
-    std::vector<std::pair<ControllerEventCallback, void *>> callback_list;
+    mutable std::mutex m_mutex;
+    mutable std::mutex m_callbackMutex;
+    std::vector<std::pair<ControllerEventCallback, void *>> m_callbackList;
 
-    // Stores the current status of all controller input
-    ControllerStatus controller;
+    ControllerStatus m_controller;
 };
-} // namespace InputModule
