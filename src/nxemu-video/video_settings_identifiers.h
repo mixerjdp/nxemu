@@ -7,6 +7,7 @@ namespace NXVideoSetting
     constexpr const char * VulkanDeviceOrder = "nxvideo:VulkanDeviceOrder";
     constexpr const char * SystemUseDiskPipelineCache = "nxvideo:SystemUseDiskPipelineCache";
     constexpr const char * RecordShaderRecipes = "nxvideo:RecordShaderRecipes";
+    constexpr const char * DumpShaders = "nxvideo:DumpShaders";
     constexpr const char * SystemUseAsynchronousGPUEmulation = "nxvideo:SystemUseAsynchronousGPUEmulation";
     constexpr const char * SystemAstcDecodeMode = "nxvideo:SystemAstcDecodeMode";
     constexpr const char * SystemVSyncMode = "nxvideo:SystemVSyncMode";

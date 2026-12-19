@@ -47,7 +47,7 @@ Load **Nintendo - Switch (NxEmu)** and then load the game's full file path.
 
 ## Options and data
 
-The menu exposes 114 persisted settings from the emulator plus frontend output
+The menu exposes 117 persisted settings from the emulator plus frontend output
 resolution, connected controller count and analog deadzone. Categories include
 CPU, graphics, GPU accuracy/custom behaviors, audio, console language/region,
 docked mode, memory, applets and eight controller ports including vibration.

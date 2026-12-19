@@ -47,7 +47,7 @@
       <Command>copy /Y "$(NxEmuOpenSSLDir)\lib\libcrypto.dll" "$(SolutionDir)bin\$(Platform)\$(Configuration)\libcrypto-4-x64.dll"</Command>
     </PostBuildEvent>
     <ClCompile>
-      <AdditionalIncludeDirectories>$(NxEmuOpenSSLDir)\include;$(SolutionDir)external\zstd\lib;$(SolutionDir)external\boost;$(SolutionDir)external\fmt\include;$(SolutionDir)src\3rd_party\nx_tzdb\include;$(SolutionDir)external\zlib;$(SolutionDir)external\zlib\contrib\minizip;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(NxEmuOpenSSLDir)\include;$(SolutionDir)src\3rd_party\lz4;$(SolutionDir)external\zstd\lib;$(SolutionDir)external\boost;$(SolutionDir)external\fmt\include;$(SolutionDir)src\3rd_party\nx_tzdb\include;$(SolutionDir)external\zlib;$(SolutionDir)external\zlib\contrib\minizip;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -57,6 +57,8 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="core\core.h" />
+    <ClInclude Include="core\lz4_compression.h" />
+    <ClInclude Include="core\zbic_compression.h" />
     <ClInclude Include="core\file_sys\bis_factory.h" />
     <ClInclude Include="core\file_sys\card_image.h" />
     <ClInclude Include="core\file_sys\code_mods.h" />
@@ -156,6 +158,10 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="core\core.cpp" />
+    <ClCompile Include="core\lz4_compression.cpp" />
+    <ClCompile Include="core\zbic_compression.cpp">
+      <AdditionalIncludeDirectories>$(SolutionDir)external\zbic\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
     <ClCompile Include="core\file_sys\bis_factory.cpp" />
     <ClCompile Include="core\file_sys\card_image.cpp" />
     <ClCompile Include="core\file_sys\content_archive.cpp" />

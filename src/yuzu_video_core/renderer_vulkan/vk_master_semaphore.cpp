@@ -5,14 +5,13 @@
 #include <thread>
 
 #include "yuzu_common/polyfill_ranges.h"
-#include "yuzu_common/settings.h"
 #include "video_settings.h"
 #include "yuzu_video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "yuzu_video_core/renderer_vulkan/vk_stall_profile.h"
 #include "yuzu_video_core/vulkan_common/vulkan_device.h"
 #include "yuzu_video_core/vulkan_common/vulkan_wrapper.h"
 #if defined(__ANDROID__) && defined(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF)
-#include "yuzu_common/android/performance_hint.h"
+#include "yuzu_video_core/android/performance_hint.h"
 #endif
 
 namespace Vulkan {

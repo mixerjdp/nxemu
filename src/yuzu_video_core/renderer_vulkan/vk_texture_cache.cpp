@@ -13,7 +13,6 @@
 #include "yuzu_common/alignment.h"
 #include "yuzu_common/bit_cast.h"
 #include "yuzu_common/bit_util.h"
-#include "yuzu_common/settings.h"
 #include "yuzu_common/virtual_buffer.h"
 #include "video_settings.h"
 
@@ -3154,6 +3153,22 @@ VkRenderPass Framebuffer::RenderPassVariant(u32 color_scratch_mask) const {
     key.color_scratch_mask = color_scratch_mask;
     const VkRenderPass variant = runtime_ptr->render_pass_cache.Get(key);
     scratch_renderpasses.emplace_back(color_scratch_mask, variant);
+    return variant;
+}
+
+VkRenderPass Framebuffer::ClearRenderPass(u32 clear_mask) const {
+    if (duplicate_color_attachment_mask != 0 || render_pass_key.resolve_color) {
+        return VK_NULL_HANDLE;
+    }
+    for (const std::pair<u32, VkRenderPass>& cached : clear_renderpasses) {
+        if (cached.first == clear_mask) {
+            return cached.second;
+        }
+    }
+    RenderPassKey key = render_pass_key;
+    key.clear_mask = clear_mask;
+    const VkRenderPass variant = runtime_ptr->render_pass_cache.Get(key);
+    clear_renderpasses.emplace_back(clear_mask, variant);
     return variant;
 }
 

@@ -94,18 +94,29 @@ add_library(video_core STATIC
     renderer_vulkan/guest_pipeline_recipe_probe.h
     renderer_vulkan/guest_pipeline_recorder.h
     renderer_vulkan/guest_recipe_input_cache.h
+    android/performance_hint.cpp
+    android/performance_hint.h
     buffer_cache/buffer_base.h
     coherence/manager.cpp
     coherence/manager.h
+    ir/block_delta.h
+    ir/depth_compare.h
+    ir/draw_blocks.h
     ir/ir_types.h
     ir/maxwell_frontend.cpp
     ir/maxwell_frontend.h
+    ir/maxwell_lowering.cpp
+    ir/maxwell_lowering.h
+    ir/state_changes.cpp
+    ir/state_changes.h
+    ir/program_table.h
     lifetime/resource_lifetime.cpp
     lifetime/resource_lifetime.h
     buffer_cache/buffer_cache_base.h
     buffer_cache/buffer_cache.cpp
     buffer_cache/buffer_cache.h
     buffer_cache/memory_tracker_base.h
+    buffer_cache/readback_reference.h
     buffer_cache/usage_tracker.h
     buffer_cache/word_manager.h
     cache_types.h
@@ -136,6 +147,7 @@ add_library(video_core STATIC
     engines/sw_blitter/blitter.h
     engines/sw_blitter/converter.cpp
     engines/sw_blitter/converter.h
+    engines/algorithm.h
     engines/const_buffer_info.h
     engines/draw_manager.cpp
     engines/draw_manager.h
@@ -155,6 +167,7 @@ add_library(video_core STATIC
     engines/maxwell_dma.h
     engines/puller.cpp
     engines/puller.h
+    engines/word_stream.h
     framebuffer_config.cpp
     framebuffer_config.h
     frontend/emu_window.cpp
@@ -168,6 +181,8 @@ add_library(video_core STATIC
     host1x/codecs/codec.h
     host1x/codecs/h264.cpp
     host1x/codecs/h264.h
+    host1x/codecs/stream.cpp
+    host1x/codecs/stream.h
     host1x/codecs/vp8.cpp
     host1x/codecs/vp8.h
     host1x/codecs/vp9.cpp
@@ -190,12 +205,15 @@ add_library(video_core STATIC
     host1x/syncpoint_manager.h
     host1x/vic.cpp
     host1x/vic.h
+    macro/container_hash.h
     macro/macro.cpp
     macro/macro.h
     macro/macro_hle.cpp
     macro/macro_hle.h
     macro/macro_interpreter.cpp
     macro/macro_interpreter.h
+    coalesced_memory_copy.h
+    differential_memory_copy.h
     fence_manager.h
     gpu.cpp
     gpu.h
@@ -203,8 +221,12 @@ add_library(video_core STATIC
     gpu_thread.h
     guest_memory.h
     invalidation_accumulator.h
+    lru_cache.h
     memory_manager.cpp
     memory_manager.h
+    multi_level_page_table.cpp
+    multi_level_page_table.h
+    parallel_readback_copy.h
     pointer_windows.cpp
     pointer_windows.h
     precompiled_headers.h
@@ -214,6 +236,10 @@ add_library(video_core STATIC
     present_sharpening.h
     area_sampling.h
     pte_kind.h
+    range_map.h
+    range_mutex.h
+    recursive_mutex.h
+    slot_vector.h
     query_cache/bank_base.h
     query_cache/pending_results.h
     query_cache/query_bank_operations.h
@@ -258,6 +284,7 @@ add_library(video_core STATIC
     renderer_vulkan/cbuf_size_dependencies.h
     renderer_vulkan/fixed_pipeline_state.cpp
     renderer_vulkan/fixed_pipeline_state.h
+    renderer_vulkan/ir_to_vk.h
     renderer_vulkan/maxwell_to_vk.cpp
     renderer_vulkan/maxwell_to_vk.h
     renderer_vulkan/pipeline_helper.h
@@ -281,6 +308,9 @@ add_library(video_core STATIC
     renderer_vulkan/vk_descriptor_pool.h
     renderer_vulkan/vk_display.cpp
     renderer_vulkan/vk_display.h
+    renderer_vulkan/vk_draw_state.cpp
+    renderer_vulkan/vk_draw_state.h
+    renderer_vulkan/vk_draw_verify.cpp
     renderer_vulkan/vk_fence_manager.cpp
     renderer_vulkan/vk_fence_manager.h
     renderer_vulkan/vk_gpu_timer.cpp
@@ -341,6 +371,7 @@ add_library(video_core STATIC
     texture_cache/formatter.h
     texture_cache/format_lookup_table.cpp
     texture_cache/format_lookup_table.h
+    texture_cache/hash.h
     texture_cache/image_base.cpp
     texture_cache/image_base.h
     texture_cache/image_info.cpp
@@ -401,13 +432,10 @@ option(NXEMU_COHERENCE_OBSERVER "Build the GPU memory coherency observer (debug 
 if(NXEMU_COHERENCE_OBSERVER)
     target_compile_definitions(video_core PRIVATE NXEMU_COHERENCE_OBSERVER=1)
 endif()
-# Off in release builds: the hooks cost about 1 % FPS in TOTK even when NXEMU_GPU_IR is unset
-option(NXEMU_GPU_IR "Build the experimental GPU IR (NXEMU_GPU_IR=1|verify at run time)" OFF)
-if(NXEMU_GPU_IR)
-    # Changes the layout of engine classes in public headers.
-    target_compile_definitions(video_core PUBLIC NXEMU_GPU_IR=1)
-endif()
 target_include_directories(video_core PRIVATE ${CMAKE_SOURCE_DIR}/src/nxemu-video)
+if(ANDROID)
+    option(NXEMU_ENABLE_ANDROID_ADPF "Enable Android GPU and Vulkan worker performance hints" ON)
+endif()
 if(ANDROID AND NXEMU_ENABLE_ANDROID_ADPF)
     target_compile_definitions(video_core PRIVATE NXEMU_ENABLE_ANDROID_ADPF=1)
     option(NXEMU_ENABLE_ANDROID_GPU_THREAD_ADPF "Enable GPU thread performance hints on Android" ON)
@@ -455,7 +483,7 @@ if(WIN32 AND NOT FFmpeg_LIBRARIES)
             "Bundled Windows FFmpeg libraries are x64-only. Provide "
             "FFmpeg_INCLUDE_DIR and FFmpeg_LIBRARIES for the target architecture.")
     endif()
-    set(_ffmpeg_windows_root "${CMAKE_SOURCE_DIR}/external/ffmpeg/lib")
+    set(_ffmpeg_windows_root "${CMAKE_SOURCE_DIR}/external/ffmpeg/lib/windows-x64")
     set(_ffmpeg_windows_libs "")
     foreach(_ffmpeg_lib avcodec avdevice avfilter avformat avutil swresample swscale)
         if(NOT EXISTS "${_ffmpeg_windows_root}/lib${_ffmpeg_lib}.lib")
@@ -569,6 +597,8 @@ if (APPLE)
         metal_common/metal_wrapper.h
         renderer_metal/fixed_pipeline_state.cpp
         renderer_metal/fixed_pipeline_state.h
+        renderer_metal/ir_to_mtl.cpp
+        renderer_metal/ir_to_mtl.h
         renderer_metal/maxwell_to_mtl.cpp
         renderer_metal/maxwell_to_mtl.h
         renderer_metal/mtl_argument_buffer.cpp
@@ -584,9 +614,16 @@ if (APPLE)
         renderer_metal/mtl_compute_pipeline.h
         renderer_metal/mtl_display_bridge.cpp
         renderer_metal/mtl_display_bridge.h
+        renderer_metal/mtl_draw.cpp
+        renderer_metal/mtl_draw_resources.cpp
+        renderer_metal/mtl_draw_state.cpp
+        renderer_metal/mtl_draw_state.h
+        renderer_metal/mtl_draw_verify.cpp
+        renderer_metal/mtl_draw_verify.h
         renderer_metal/mtl_encoder.h
         renderer_metal/mtl_fence_manager.cpp
         renderer_metal/mtl_fence_manager.h
+        renderer_metal/mtl_geometry_emulation.cpp
         renderer_metal/mtl_graphics_pipeline.cpp
         renderer_metal/mtl_graphics_pipeline.h
         renderer_metal/mtl_index_pass.cpp
@@ -601,6 +638,7 @@ if (APPLE)
         renderer_metal/mtl_render_pass_state.h
         renderer_metal/mtl_scheduler.cpp
         renderer_metal/mtl_scheduler.h
+        renderer_metal/mtl_shader_bindings.h
         renderer_metal/mtl_shader_util.cpp
         renderer_metal/mtl_shader_util.h
         renderer_metal/mtl_staging_buffer_pool.cpp
@@ -654,6 +692,8 @@ if (ARCHITECTURE_x86_64)
     target_sources(video_core PRIVATE
         macro/macro_jit_x64.cpp
         macro/macro_jit_x64.h
+        macro/xbyak_abi.h
+        macro/xbyak_util.h
     )
     target_link_libraries(video_core PUBLIC xbyak::xbyak)
 endif()

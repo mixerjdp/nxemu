@@ -235,10 +235,8 @@ void FoldBitwiseNot32(IR::Inst& inst) {
 
 void FoldBitFieldExtract(IR::Inst& inst, bool is_signed) {
     if (FoldWhenAllImmediatesWithZeroSign(inst, [&](u32 base, u32 shift, u32 count) -> u32 {
-            // Folding never throws: the BFE translation emits fields past bit 31 and settles them
-            // with selects of its own, and a throw here failed the whole shader. An empty field is
-            // zero; a field starting past the word is zero, or the sign for a signed extract; a
-            // field running past bit 31 keeps the bits that fit.
+            // A throw here fails the whole shader, so fields past bit 31 fold the way the hardware
+            // reads them instead.
             if (count == 0) {
                 return 0;
             }
@@ -1510,6 +1508,18 @@ void ConstantPropagation(Environment& env, IR::Block& block, IR::Inst& inst) {
     case IR::Opcode::ShiftRightLogical32:
     case IR::Opcode::ShiftRightArithmetic32:
         return FoldShift32(inst);
+    case IR::Opcode::SMin32:
+        FoldWhenAllImmediates(inst, [](s32 a, s32 b) { return static_cast<u32>(std::min(a, b)); });
+        return;
+    case IR::Opcode::UMin32:
+        FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return std::min(a, b); });
+        return;
+    case IR::Opcode::SMax32:
+        FoldWhenAllImmediates(inst, [](s32 a, s32 b) { return static_cast<u32>(std::max(a, b)); });
+        return;
+    case IR::Opcode::UMax32:
+        FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return std::max(a, b); });
+        return;
     case IR::Opcode::BitCastF32U32:
         return FoldBitCast<IR::Opcode::BitCastF32U32, f32, u32>(inst, IR::Opcode::BitCastU32F32);
     case IR::Opcode::BitCastU32F32:
